@@ -3,7 +3,8 @@
 Firmware glue around MOBI/PDF conversion, compiled from the real sources with small stand-ins:
 - HomeActivity::loadGridCover leaves a not-yet-converted book alone instead of marking its cover
   failed for the rest of the boot.
-- The conversion progress callback cancels on a sleep press of Power.
+- The conversion progress callback cancels on a sleep press of Power; on Paper Mono (built a second
+  time with FREEINK_DEVICE_PAPERMONO) also on the one-tick Power click, handed on to the main loop.
 - clearBookCache removes every cache a book path has had, so a replaced MOBI/PDF leaves no
   converted EPUB behind under its old size and date.
 """
@@ -132,12 +133,20 @@ struct HomeActivity {
 
 // --- Conversion progress callback
 struct GfxRenderer {};
+struct CrossPointSettings {
+  enum SHORT_PWRBTN { IGNORE = 0, SLEEP = 1, PAGE_TURN = 2 };
+  int shortPwrBtn = IGNORE;
+};
+CrossPointSettings SETTINGS;
 struct MappedInputManager {
   enum class Button { Back };
-  bool sleepHold = false, sleepClick = false, back = false;
+  bool sleepHold = false, sleepClick = false, singleClick = false, back = false;
+  mutable bool deferredSleep = false;
   void update(bool) const {}
   bool powerSleepRequested() const { return sleepHold; }
   bool powerSleepClick() const { return sleepClick; }
+  bool wasPowerSingleClick() const { return singleClick; }
+  void deferPowerSleep() const { deferredSleep = true; }
   bool isPressed(Button) const { return back; }
   bool wasReleased(Button) const { return false; }
   bool wasHomeGesture() const { return false; }
@@ -195,6 +204,21 @@ int main() {
     assert(!onConversionProgress(&ui, 30));
     input.sleepClick = false;
     assert(onConversionProgress(&ui, 40));
+    // A plain Power click: on Paper Mono it is the sleep key (with Sleep or the default
+    // Ignore), so it cancels and the main loop still sleeps; elsewhere it does nothing here.
+    input.singleClick = true;
+#if FREEINK_DEVICE_PAPERMONO
+    for (const int action : {CrossPointSettings::IGNORE, CrossPointSettings::SLEEP}) {
+      SETTINGS.shortPwrBtn = action;
+      input.deferredSleep = false;
+      assert(!onConversionProgress(&ui, 50) && input.deferredSleep);
+    }
+    SETTINGS.shortPwrBtn = CrossPointSettings::PAGE_TURN;
+    input.deferredSleep = false;
+    assert(onConversionProgress(&ui, 60) && !input.deferredSleep);
+#else
+    assert(onConversionProgress(&ui, 50) && !input.deferredSleep);
+#endif
   }
 
   {  // Replacing a book: every cache of its path goes, other books' stay.
@@ -219,11 +243,12 @@ int main() {
 
 with tempfile.TemporaryDirectory() as tmp:
     cpp = Path(tmp) / "integration.cpp"
-    exe = Path(tmp) / "integration"
     cpp.write_text(harness)
-    subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function",
-                    "-Wno-missing-field-initializers",
-                    str(cpp), "-o", str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
+    for device in ("-DFREEINK_DEVICE_PAPERMONO=0", "-DFREEINK_DEVICE_PAPERMONO=1"):
+        exe = Path(tmp) / "integration"
+        subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                        "-Wno-unused-function", "-Wno-missing-field-initializers", device,
+                        str(cpp), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
 
 print("Book conversion integration checks passed")

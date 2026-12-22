@@ -303,6 +303,17 @@ bool onConversionProgress(void* ctx, const int percent) {
   // A sleep request is consumed by the next update; cancel so the main loop gets it while the
   // button is still held (a sleep click stays deferred until then).
   if (ui.input.powerSleepRequested() || ui.input.powerSleepClick()) return false;
+#if FREEINK_DEVICE_PAPERMONO
+  // Paper Mono reports Power as a one-tick click, which sleeps the device from the main loop
+  // with Sleep or the default Ignore (main.cpp). This update consumed it: hand it on as a
+  // deferred sleep click and cancel.
+  if ((SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP ||
+       SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::IGNORE) &&
+      ui.input.wasPowerSingleClick()) {
+    ui.input.deferPowerSleep();
+    return false;
+  }
+#endif
   // Polls between pages or chunks can miss a whole short press, so a held Back counts
   // too. Its release is consumed here so it does not reach the screen the reader returns to.
   if (ui.input.isPressed(MappedInputManager::Button::Back)) {
