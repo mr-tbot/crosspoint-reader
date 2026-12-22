@@ -89,6 +89,32 @@ if (parsedSize != fileSize) {
 }
 ```
 
+## Converted books (`converted.epub`, `converted.tag`)
+
+On boards with PSRAM, a MOBI (`.mobi`, `.azw`, `.azw3`, `.prc`) or PDF book is
+read through an EPUB that `lib/BookConvert` writes into the book's own cache
+folder, the one `Epub::findCachePath()` picks for the source file.
+The reader opens `converted.epub` for content; every other cache file
+(`book.bin`, `progress.bin`, sections, covers) and all book state outside the
+cache (bookmarks, recents, library index, sync document id) belong to the source
+file's path.
+
+`converted.tag` records which conversion `converted.epub` is (16 bytes,
+little-endian `uint32` fields):
+
+| Field | Meaning |
+| --- | --- |
+| `magic` | `0x56435043` ("CPCV") |
+| `converter` | `'M' << 24 \| MobiToEpub::VERSION` or `'P' << 24 \| PdfToEpub::VERSION` |
+| `size` | source file size in bytes |
+| `fingerprint` | CRC-32 of the size and 32 evenly spaced 8 KB windows of the source |
+
+When the tag is missing or differs (a new converter version, or the same path,
+size and date with different content), the folder is cleared except
+`progress.bin` and the book is converted again. The EPUB is written as
+`converted.epub.tmp` and renamed only when complete, so a failed or cancelled
+conversion leaves no `converted.epub`.
+
 ## `section.bin`
 
 ### Version 79

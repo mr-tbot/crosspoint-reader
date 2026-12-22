@@ -281,6 +281,8 @@ class EpubReaderActivity final : public ReaderActivity {
   // Protection error captured by loadBook() for handleLoadFailure(); the
   // failed Epub itself does not outlive loadBook().
   std::string loadProtectionError;
+  // Why a MOBI/PDF could not be converted, for handleLoadFailure(). Empty after a cancel.
+  std::optional<StrId> conversionFailure;
 
   bool loadBook() override;
   bool handleLoadFailure() override;

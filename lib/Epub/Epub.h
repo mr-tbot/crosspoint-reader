@@ -28,8 +28,11 @@ class Epub {
   std::string tocNcxItem;
   // the nav file (EPUB 3)
   std::string tocNavItem;
-  // where is the EPUBfile?
+  // The book's own file: its identity for progress, bookmarks, recents and sync.
   std::string filepath;
+  // For a MOBI/PDF source, the EPUB converted into the cache folder (lib/BookConvert)
+  // that content is read from; empty when filepath is that archive itself.
+  std::string archivePath;
   // the base path for items in the EPUB file
   std::string contentBasePath;
   // Cache key based on filepath, source size, and modification time.
@@ -52,6 +55,8 @@ class Epub {
                        bool* noCoverPathFound = nullptr);
   bool generateThumbBmpForCover(int height, const std::string& coverImageHref) const;
   bool openProtection();
+  // A converted MOBI/PDF without a title in its metadata shows its file name.
+  void useFileNameWhenUntitled();
   bool parseTocNcxFile(ZipFile* sharedZip) const;
   bool parseTocNavFile(ZipFile* sharedZip) const;
   void discoverCssFilesFromZip(ZipFile* sharedZip = nullptr);
@@ -74,6 +79,7 @@ class Epub {
   void setupCacheDir() const;
   const std::string& getCachePath() const;
   const std::string& getPath() const;
+  const std::string& getArchivePath() const;
   // Empty unless the encrypted-entry accessor failed to open.
   const std::string& getProtectionError() const { return protectionError; }
   const std::string& getTitle() const;

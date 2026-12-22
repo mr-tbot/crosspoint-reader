@@ -5,6 +5,14 @@
 #include <string_view>
 #include <vector>
 
+// MOBI and PDF books are converted on the device into an EPUB built from a whole-book
+// buffer (lib/BookConvert), so they are offered only on boards with PSRAM.
+#ifdef BOARD_HAS_PSRAM
+#define CROSSPOINT_BOOK_CONVERSION 1
+#else
+#define CROSSPOINT_BOOK_CONVERSION 0
+#endif
+
 namespace FsHelpers {
 
 std::string decodeUriEscapes(const std::string& path);
@@ -72,6 +80,19 @@ inline bool hasTxtExtension(const String& fileName) {
 // Check for .md extension (case-insensitive)
 bool hasMarkdownExtension(std::string_view fileName);
 
+// .mobi, .azw, .azw3 or .prc (case-insensitive)
+bool hasMobiExtension(std::string_view fileName);
+inline bool hasMobiExtension(const String& fileName) {
+  return hasMobiExtension(std::string_view{fileName.c_str(), fileName.length()});
+}
+// .pdf (case-insensitive)
+bool hasPdfExtension(std::string_view fileName);
+// MOBI or PDF where CROSSPOINT_BOOK_CONVERSION is on; always false without it.
+inline bool hasConvertibleBookExtension(std::string_view fileName) {
+  return CROSSPOINT_BOOK_CONVERSION && (hasMobiExtension(fileName) || hasPdfExtension(fileName));
+}
+
+// EPUB, TXT and Markdown, plus convertible MOBI and PDF.
 bool hasReflowableBookExtension(std::string_view fileName);
 
 // Check for .css extension (case-insensitive)

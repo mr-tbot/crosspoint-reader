@@ -24,4 +24,16 @@ class HalMemory {
   static HeapStats getDefaultHeap();
   static HeapStats getInternalHeap();
   static HeapStats getPsramHeap();
+
+  // While alive, ordinary allocations of any size, by every task, try PSRAM before
+  // internal RAM (on boards that add PSRAM to malloc; otherwise it does nothing). The
+  // destructor restores the build default, so scopes must not nest. For a job that
+  // makes many small allocations which would drain internal RAM.
+  class PreferPsramScope {
+   public:
+    PreferPsramScope();
+    ~PreferPsramScope();
+    PreferPsramScope(const PreferPsramScope&) = delete;
+    PreferPsramScope& operator=(const PreferPsramScope&) = delete;
+  };
 };
