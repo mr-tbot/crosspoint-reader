@@ -8,18 +8,46 @@
 #include <strings.h>
 
 #include <cstring>
+#include <utility>
+#include <vector>
 
 #include "ClippingStore.h"
 
 namespace {
+constexpr char CACHE_DIR[] = "/.crosspoint";
+
 std::string getBookCachePath(const std::string& path) {
   if (FsHelpers::hasReflowableBookExtension(path)) {
-    return Epub::findCachePath(path, "/.crosspoint");
+    return Epub::findCachePath(path, CACHE_DIR);
   }
   if (FsHelpers::hasXtcExtension(path)) {
-    return Xtc(path, "/.crosspoint").getCachePath();
+    return Xtc(path, CACHE_DIR).getCachePath();
   }
   return "";
+}
+
+// Removes every entry of dir named `name`, or `name` followed by '_' or '.': all the caches a
+// book path has had (one per size and modification time), and a position kept beside one.
+void removeCachesNamed(const char* dir, const std::string& name) {
+  auto folder = Storage.open(dir);
+  if (!folder || !folder.isDirectory()) return;
+  char entryName[96];
+  std::vector<std::pair<std::string, bool>> matches;  // path, is a folder
+  for (auto entry = folder.openNextFile(); entry; entry = folder.openNextFile()) {
+    entryName[0] = '\0';
+    entry.getName(entryName, sizeof(entryName));
+    const bool isFolder = entry.isDirectory();
+    entry.close();
+    if (strncmp(entryName, name.c_str(), name.size()) != 0) continue;
+    const char next = entryName[name.size()];
+    if (next == '\0' || next == '_' || next == '.') matches.emplace_back(std::string(dir) + "/" + entryName, isFolder);
+  }
+  folder.close();
+  for (const auto& [match, isFolder] : matches) {
+    if (!(isFolder ? Storage.removeDir(match.c_str()) : Storage.remove(match.c_str()))) {
+      LOG_ERR("BookCache", "Failed to clear cache: %s", match.c_str());
+    }
+  }
 }
 }  // namespace
 
@@ -38,10 +66,15 @@ bool isBookCacheDirectoryName(const char* name) {
 }
 
 void clearBookCache(const std::string& path) {
-  const std::string cachePath = getBookCachePath(path);
-  if (cachePath.empty()) return;
-  if (Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
-    LOG_ERR("BookCache", "Failed to clear cache: %s", cachePath.c_str());
+  if (FsHelpers::hasReflowableBookExtension(path)) {
+    // Callers run after the file changed, so its current key is not the one its old cache
+    // has: every key of the path goes (for a MOBI or PDF, each holds a converted EPUB).
+    removeCachesNamed(CACHE_DIR, Epub::pathOnlyCachePath(path, "").substr(1));
+  } else {
+    const std::string cachePath = getBookCachePath(path);
+    if (!cachePath.empty() && Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
+      LOG_ERR("BookCache", "Failed to clear cache: %s", cachePath.c_str());
+    }
   }
   LOG_DBG("BookCache", "Done checking metadata cache for: %s", path.c_str());
 }

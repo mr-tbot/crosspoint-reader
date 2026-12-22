@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Epub.h"
+#include "FsHelpers.h"
 #include "LibraryBuilder.h"
 #include "LibraryIndexFile.h"
 
@@ -58,9 +59,27 @@ TEST(LibraryBookFileTest, AcceptsBookFilesTheWalkLists) {
   EXPECT_TRUE(isLibraryBookFile("/Books/./book.epub"));
 }
 
+TEST(LibraryBookFileTest, ListedFormatsMatchTheFoldVersion) {
+  // A card indexed by an older build is rebuilt only when CLIX_FOLD_VERSION moves, so the
+  // formats the walk lists and the version change together: update both.
+  struct Format {
+    std::string_view path;
+    bool listed;
+  };
+  const Format formats[] = {{"a.epub", true}, {"a.txt", true},  {"a.md", true},  {"a.xtc", true},
+                            {"a.xtch", true}, {"a.mobi", true}, {"a.azw", true}, {"a.azw3", true},
+                            {"a.prc", true},  {"a.pdf", true},  {"a.cbz", false}};
+  EXPECT_EQ(CLIX_FOLD_VERSION, CROSSPOINT_BOOK_CONVERSION ? 6u : 5u);
+  for (const auto& f : formats) {
+    // MOBI and PDF are listed only where the build converts them.
+    const bool converted = FsHelpers::hasMobiExtension(f.path) || FsHelpers::hasPdfExtension(f.path);
+    EXPECT_EQ(isLibraryBookFile(f.path), f.listed && (!converted || CROSSPOINT_BOOK_CONVERSION == 1)) << f.path;
+  }
+}
+
 TEST(LibraryBookFileTest, RejectsOtherFilesAndHiddenNames) {
   EXPECT_FALSE(isLibraryBookFile(""));
-  EXPECT_FALSE(isLibraryBookFile("/Books/book.pdf"));
+  EXPECT_FALSE(isLibraryBookFile("/Books/book.cbz"));
   EXPECT_FALSE(isLibraryBookFile("/Books/book.epub.part"));
   EXPECT_FALSE(isLibraryBookFile("/.crosspoint/library.dirty"));
   EXPECT_FALSE(isLibraryBookFile("/.crosspoint/plugins/foo/README.md"));

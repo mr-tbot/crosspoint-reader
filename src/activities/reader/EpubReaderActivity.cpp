@@ -285,8 +285,8 @@ struct ConversionUi {
 };
 
 // Runs inside onEnter() while a MOBI/PDF converts: yields to other tasks, feeds the
-// watchdog, keeps the progress popup current and lets Back or Home cancel. The popup
-// appears only when a conversion actually starts.
+// watchdog, keeps the progress popup current and lets Back, Home or a sleep press of Power
+// cancel. The popup appears only when a conversion actually starts.
 bool onConversionProgress(void* ctx, const int percent) {
   auto& ui = *static_cast<ConversionUi*>(ctx);
   vTaskDelay(1);
@@ -300,6 +300,9 @@ bool onConversionProgress(void* ctx, const int percent) {
     GUI.fillPopupProgress(ui.renderer, ui.popup, percent);
   }
   ui.input.update(true);
+  // A sleep request is consumed by the next update; cancel so the main loop gets it while the
+  // button is still held (a sleep click stays deferred until then).
+  if (ui.input.powerSleepRequested() || ui.input.powerSleepClick()) return false;
   // Polls between pages or chunks can miss a whole short press, so a held Back counts
   // too. Its release is consumed here so it does not reach the screen the reader returns to.
   if (ui.input.isPressed(MappedInputManager::Button::Back)) {

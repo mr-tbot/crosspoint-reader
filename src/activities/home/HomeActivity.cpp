@@ -163,6 +163,11 @@ void HomeActivity::loadGridCover(RecentBook& book, int height, bool& showingLoad
     book.coverBmpPath = epub->getThumbBmpPath();
     const auto thumbPath = epub->getThumbBmpPath(height);
     if (Storage.exists(thumbPath.c_str())) return;
+    // A MOBI or PDF has no cover to read until it has been converted; try again after that.
+    if (epub->getArchivePath() != book.path && !Storage.exists(epub->getArchivePath().c_str())) {
+      book.coverBmpPath.clear();
+      return;
+    }
 
     const bool isTextBook = Txt::isTxtOrMd(book.path);
     const auto companionCover = isTextBook ? Txt::findCompanionCoverImage(book.path) : std::string();
