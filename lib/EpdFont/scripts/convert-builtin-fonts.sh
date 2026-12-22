@@ -17,6 +17,22 @@ for size in ${NOTOSANS_FONT_SIZES[@]}; do
   done
 done
 
+# Small panels (Murphy M3, LilyGo T-Deck Pro; about 130 PPI) build 5-10 pt reader
+# cuts in place of 12-18 pt. Their panels are black and white, where every 2-bit
+# ink level prints black, so --ink-floor 3 keeps the faint stroke edges that the
+# default floor drops from such small glyphs.
+SMALL_PANEL_FONT_SIZES=(5 6 7 8 9 10)
+
+for size in ${SMALL_PANEL_FONT_SIZES[@]}; do
+  for style in ${READER_FONT_STYLES[@]}; do
+    font_name="notosans_${size}_$(echo $style | tr '[:upper:]' '[:lower:]')"
+    font_path="../builtinFonts/source/NotoSans/NotoSans-${style}.ttf"
+    output_path="../builtinFonts/${font_name}.h"
+    python fontconvert.py $font_name $size $font_path --2bit --compress --pnum --zopfli --force-autohint --ink-floor 3 > $output_path
+    echo "Generated $output_path"
+  done
+done
+
 UI_FONT_SIZES=(10 12)
 UI_FONT_STYLES=("Regular" "Bold")
 
@@ -86,6 +102,26 @@ python fontconvert.py ubuntu_8_regular 8 \
   ../builtinFonts/source/Ubuntu/Ubuntu-Vietnamese-Regular.ttf \
   --additional-intervals 0x05D0,0x05EA "${ARABIC_INTERVALS[@]}" \
   --glyph-x-nudge 0x31,16 --force-autohint > ../builtinFonts/ubuntu_8_regular.h
+
+# Small-panel UI faces, bound under the UI_10/UI_12/SMALL ids on those boards
+# (see main.cpp): 7 pt for UI_10, 8 pt for UI_12 (ubuntu_8_regular above, plus
+# a bold cut), 6 pt for SMALL. Same font stack and flags as the 10/12 pt faces.
+small_ui_face() {
+  local font_name=$1 size=$2 style=$3
+  local ui_style=$([ "$style" = "Bold" ] && echo ExtraBold || echo SemiBold)
+  python fontconvert.py $font_name $size \
+    ../builtinFonts/source/Ubuntu/UbuntuSans-${ui_style}.ttf \
+    ../builtinFonts/source/NotoSans/NotoSans-${ui_style}.ttf \
+    ../builtinFonts/source/NotoSansHebrew/NotoSansHebrew-${ui_style}.ttf \
+    ../builtinFonts/source/NotoSansArabic/NotoSansArabic-${ui_style}.ttf \
+    ../builtinFonts/source/Ubuntu/Ubuntu-Vietnamese-${style}.ttf \
+    --additional-intervals 0x05D0,0x05EA "${ARABIC_INTERVALS[@]}" --force-autohint > ../builtinFonts/${font_name}.h
+  echo "Generated ../builtinFonts/${font_name}.h"
+}
+small_ui_face ubuntu_6_regular 6 Regular
+small_ui_face ubuntu_7_regular 7 Regular
+small_ui_face ubuntu_7_bold 7 Bold
+small_ui_face ubuntu_8_bold 8 Bold
 
 echo ""
 echo "Running compression verification..."

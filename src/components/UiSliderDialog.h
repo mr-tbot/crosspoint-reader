@@ -9,6 +9,7 @@
 #include "components/UiAppHelpers.h"
 #include "components/UiAppHost.h"
 #include "fontIds.h"
+#include "ReaderFontSizes.h"
 
 // Shared slider-dialog popup, drawn over the current screen (no clear) via
 // fui::optionDialog with the same chrome OptionPopup uses: title caption, a
@@ -80,7 +81,7 @@ inline void buildSliderDialogScreen(UiAppHost::UiScreen& screen, freeink::ui::Gf
 
   // The readout is the dialog's hero: remap the title slot to the large sans
   // so it reads at a glance.
-  uiTarget.setFont(fui::GfxRendererTarget::FONT_TITLE, NOTOSANS_18_FONT_ID);
+  uiTarget.setFont(fui::GfxRendererTarget::FONT_TITLE, BUILTIN_READER_LARGEST_FONT_ID);
 
   const bool touch = mappedInput.hasTouch();
   // Touch boards get the finger-sized pill (same as the frontlight rows); on

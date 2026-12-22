@@ -111,7 +111,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Legacy 1.4-and-earlier files stored a 0..3 SMALL/MEDIUM/LARGE/EXTRA_LARGE
   // slot; fromJson() folds that range up (see LEGACY_FONT_SIZE_MAX).
   static constexpr uint8_t LEGACY_FONT_SIZE_MAX = 3;
+#if CROSSPOINT_SMALL_PANEL
+  // About 130 PPI: 7 pt there is about as tall on the glass as 12 pt on the others.
+  static constexpr uint8_t DEFAULT_FONT_POINT_SIZE = 7;
+#else
   static constexpr uint8_t DEFAULT_FONT_POINT_SIZE = 14;
+#endif
   // Line height as a percent of font size.
   enum LINE_COMPRESSION {
     LINE_SPACING_100 = 0,
@@ -321,7 +326,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Auto-sleep timeout setting (default 10 minutes). Legacy sleepTimeout enum values are migration-only.
   uint8_t sleepTimeoutMinutes = 10;
   // E-ink refresh frequency (default 15 pages)
+#if CROSSPOINT_SMALL_PANEL
+  // Both small panels' datasheets advise a full refresh after five partial ones.
+  uint8_t refreshFrequency = REFRESH_5;
+#else
   uint8_t refreshFrequency = REFRESH_15;
+#endif
   uint8_t hyphenationEnabled = 0;
 
   // Reader screen margin settings

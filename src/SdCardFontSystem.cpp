@@ -144,11 +144,20 @@ struct UiFontSize {
   int fontId;
   uint8_t pointSize;
 };
+// Same point sizes as the built-in faces bound to these ids (main.cpp).
+#if CROSSPOINT_SMALL_PANEL
+constexpr UiFontSize kUiFontSizes[] = {
+    {SMALL_FONT_ID, 6},
+    {UI_10_FONT_ID, 7},
+    {UI_12_FONT_ID, 8},
+};
+#else
 constexpr UiFontSize kUiFontSizes[] = {
     {SMALL_FONT_ID, 8},
     {UI_10_FONT_ID, 10},
     {UI_12_FONT_ID, 12},
 };
+#endif
 
 }  // namespace
 

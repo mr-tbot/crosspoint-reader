@@ -97,6 +97,37 @@ static constexpr unsigned long kWifiDebugConnectTimeoutMs = 30000;
 static std::unique_ptr<CrossPointWebServer> debugWebServer;
 
 // Fonts
+#if CROSSPOINT_SMALL_PANEL
+// Small panels (about 130 PPI): 5-10 pt reader cuts, and the UI ids bound to
+// 6/7/8 pt faces instead of 8/10/12 pt (see builtinFonts/all.h).
+#define READER_FONT_FAMILY(pt)                                                                       \
+  EpdFont notosans##pt##RegularFont(&notosans_##pt##_regular);                                       \
+  EpdFont notosans##pt##BoldFont(&notosans_##pt##_bold);                                             \
+  EpdFont notosans##pt##ItalicFont(&notosans_##pt##_italic);                                         \
+  EpdFont notosans##pt##BoldItalicFont(&notosans_##pt##_bolditalic);                                 \
+  EpdFontFamily notosans##pt##FontFamily(pt, &notosans##pt##RegularFont, &notosans##pt##BoldFont, \
+                                         &notosans##pt##ItalicFont, &notosans##pt##BoldItalicFont);
+READER_FONT_FAMILY(7)
+#ifndef OMIT_FONTS
+READER_FONT_FAMILY(5)
+READER_FONT_FAMILY(6)
+READER_FONT_FAMILY(8)
+READER_FONT_FAMILY(9)
+READER_FONT_FAMILY(10)
+#endif  // OMIT_FONTS
+#undef READER_FONT_FAMILY
+
+EpdFont smallFont(&ubuntu_6_regular);
+EpdFontFamily smallFontFamily(6, &smallFont);
+
+EpdFont ui10RegularFont(&ubuntu_7_regular);
+EpdFont ui10BoldFont(&ubuntu_7_bold);
+EpdFontFamily ui10FontFamily(7, &ui10RegularFont, &ui10BoldFont);
+
+EpdFont ui12RegularFont(&ubuntu_8_regular);
+EpdFont ui12BoldFont(&ubuntu_8_bold);
+EpdFontFamily ui12FontFamily(8, &ui12RegularFont, &ui12BoldFont);
+#else
 EpdFont notosans14RegularFont(&notosans_14_regular);
 EpdFont notosans14BoldFont(&notosans_14_bold);
 EpdFont notosans14ItalicFont(&notosans_14_italic);
@@ -135,6 +166,7 @@ EpdFontFamily ui10FontFamily(10, &ui10RegularFont, &ui10BoldFont);
 EpdFont ui12RegularFont(&ubuntu_12_regular);
 EpdFont ui12BoldFont(&ubuntu_12_bold);
 EpdFontFamily ui12FontFamily(12, &ui12RegularFont, &ui12BoldFont);
+#endif  // CROSSPOINT_SMALL_PANEL
 
 // Definitions for SilentRestart.h. RTC_NOINIT survives ESP.restart() but not power loss.
 RTC_NOINIT_ATTR uint32_t silentRebootMagic;
@@ -681,12 +713,23 @@ void setupDisplayAndFonts(bool seamless = false) {
   }
   fontCacheManager.setFontDecompressor(&fontDecompressor);
   renderer.setFontCacheManager(&fontCacheManager);
+#if CROSSPOINT_SMALL_PANEL
+  renderer.insertFont(NOTOSANS_7_FONT_ID, notosans7FontFamily);
+#ifndef OMIT_FONTS
+  renderer.insertFont(NOTOSANS_5_FONT_ID, notosans5FontFamily);
+  renderer.insertFont(NOTOSANS_6_FONT_ID, notosans6FontFamily);
+  renderer.insertFont(NOTOSANS_8_FONT_ID, notosans8FontFamily);
+  renderer.insertFont(NOTOSANS_9_FONT_ID, notosans9FontFamily);
+  renderer.insertFont(NOTOSANS_10_FONT_ID, notosans10FontFamily);
+#endif  // OMIT_FONTS
+#else
   renderer.insertFont(NOTOSANS_14_FONT_ID, notosans14FontFamily);
 #ifndef OMIT_FONTS
   renderer.insertFont(NOTOSANS_12_FONT_ID, notosans12FontFamily);
   renderer.insertFont(NOTOSANS_16_FONT_ID, notosans16FontFamily);
   renderer.insertFont(NOTOSANS_18_FONT_ID, notosans18FontFamily);
 #endif  // OMIT_FONTS
+#endif  // CROSSPOINT_SMALL_PANEL
   renderer.insertFont(UI_10_FONT_ID, ui10FontFamily);
   renderer.insertFont(UI_12_FONT_ID, ui12FontFamily);
   renderer.insertFont(SMALL_FONT_ID, smallFontFamily);

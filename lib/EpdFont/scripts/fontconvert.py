@@ -25,6 +25,7 @@ parser.add_argument("--compress", dest="compress", action="store_true", help="Co
 parser.add_argument("--zopfli", dest="zopfli", action="store_true", help="Use Zopfli for the DEFLATE backend instead of zlib. Produces standard raw-DEFLATE streams (decoded unchanged by the on-device uzlib inflater), typically a few percent smaller than zlib -9, at the cost of much slower compression. Requires --compress and the 'zopfli' package.")
 parser.add_argument("--glyph-x-nudge", dest="glyph_x_nudges", action="append", default=[], metavar="CODEPOINT,DX", help="Shift one glyph's outline DX/64 px sideways before rasterising (repeatable). For a stem that straddles a pixel boundary: in 1-bit mode both of its faint edge pixels turn black and the stem comes out a pixel too wide.")
 parser.add_argument("--force-autohint", dest="force_autohint", action="store_true", help="Force FreeType auto-hinter instead of native font hinting. Improves stem width consistency for fonts with weak or no native TrueType hints.")
+parser.add_argument("--ink-floor", dest="ink_floor", type=int, default=4, choices=range(1, 5), help="2-bit mode: the 4-bit coverage (1-4) from which a pixel gets the lightest ink level instead of white. The default 4 drops coverage 1-3, which is invisible on a grayscale panel; on a black-and-white panel every ink level prints black, so small cuts lose thin stroke edges. 3 keeps them.")
 parser.add_argument("--pnum", dest="pnum", action="store_true", help="Use proportional numerals (pnum OpenType feature) instead of default tabular figures. Reduces visual gaps between digits in running prose.")
 args = parser.parse_args()
 
@@ -356,6 +357,7 @@ for i_start, i_end in intervals:
 
         if is2Bit:
             # 0-3 white, 4-7 light grey, 8-11 dark grey, 12-15 black
+            # (the white cutoff is --ink-floor, 4 by default)
             # Downsample to 2-bit bitmap
             pixels2b = []
             px = 0
@@ -370,7 +372,7 @@ for i_start, i_end in intervals:
                         px += 3
                     elif bm >= 8:
                         px += 2
-                    elif bm >= 4:
+                    elif bm >= args.ink_floor:
                         px += 1
 
                     if (y * bitmap.width + x) % 4 == 3:

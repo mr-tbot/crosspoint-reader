@@ -17,13 +17,25 @@
 // below, or the .cpfont files a user installed for an SD family.
 
 // The built-in Noto Sans family is compiled in at exactly these
-// point sizes (see the global font objects in main.cpp).
+// point sizes (see the global font objects in main.cpp). Small panels (about
+// 130 PPI against 220-260 on the others) get smaller cuts.
+#if CROSSPOINT_SMALL_PANEL
+inline constexpr uint8_t BUILTIN_READER_POINT_SIZES[] = {5, 6, 7, 8, 9, 10};
+#define BUILTIN_READER_FONT_IDS                                                                                  \
+  {NOTOSANS_5_FONT_ID, NOTOSANS_6_FONT_ID, NOTOSANS_7_FONT_ID, NOTOSANS_8_FONT_ID, NOTOSANS_9_FONT_ID, \
+   NOTOSANS_10_FONT_ID}
+// The largest built-in reader size, for big readouts (go-to-percent, sliders).
+#define BUILTIN_READER_LARGEST_FONT_ID NOTOSANS_10_FONT_ID
+#else
 inline constexpr uint8_t BUILTIN_READER_POINT_SIZES[] = {12, 14, 16, 18};
+#define BUILTIN_READER_FONT_IDS {NOTOSANS_12_FONT_ID, NOTOSANS_14_FONT_ID, NOTOSANS_16_FONT_ID, NOTOSANS_18_FONT_ID}
+#define BUILTIN_READER_LARGEST_FONT_ID NOTOSANS_18_FONT_ID
+#endif
 
 // Selects a built-in size without loading it; returns 0 for other font families.
 inline int builtinReaderFontVariant(const int fontId, const float scale) {
   static constexpr int FAMILIES[][std::size(BUILTIN_READER_POINT_SIZES)] = {
-      {NOTOSANS_12_FONT_ID, NOTOSANS_14_FONT_ID, NOTOSANS_16_FONT_ID, NOTOSANS_18_FONT_ID},
+      BUILTIN_READER_FONT_IDS,
   };
   for (const int* family : FAMILIES) {
     const int* end = family + std::size(BUILTIN_READER_POINT_SIZES);
@@ -59,4 +71,15 @@ uint8_t snapToNearestPointSize(const uint8_t* sizes, size_t count, uint8_t pt);
 
 inline uint8_t snapToNearestPointSize(const std::vector<uint8_t>& sizes, const uint8_t pt) {
   return sizes.empty() ? pt : snapToNearestPointSize(sizes.data(), sizes.size(), pt);
+}
+
+// The built-in reader font at the built-in size nearest pointSize. Does not
+// allocate: the reader calls it in the page render loop.
+inline int builtinReaderFontId(const uint8_t pointSize) {
+  static constexpr int FONT_IDS[] = BUILTIN_READER_FONT_IDS;
+  static_assert(std::size(FONT_IDS) == std::size(BUILTIN_READER_POINT_SIZES));
+  const uint8_t pt =
+      snapToNearestPointSize(BUILTIN_READER_POINT_SIZES, std::size(BUILTIN_READER_POINT_SIZES), pointSize);
+  const auto* size = std::find(std::begin(BUILTIN_READER_POINT_SIZES), std::end(BUILTIN_READER_POINT_SIZES), pt);
+  return FONT_IDS[size - std::begin(BUILTIN_READER_POINT_SIZES)];
 }
