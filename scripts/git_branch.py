@@ -81,7 +81,8 @@ def inject_version(env):
     # version via build_flags in platformio.ini and are unaffected.
     if env['PIOENV'] not in (
         'default', 'sticky', 'ws397', 'x4pro', 'x4c', 'metalio_eink4', 'papermono', 'eego_a4',
-        'picco', 'onepage', 'lilygo_t5s3', 'lilygo_t5s3-launcher'
+        'picco', 'onepage', 'lilygo_t5s3', 'lilygo_t5s3-launcher', 'murphy', 'tdeckpro_v10',
+        'tdeckpro_v10-launcher'
     ):
         return
 
