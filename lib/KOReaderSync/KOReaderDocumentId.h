@@ -15,6 +15,10 @@
  *          16777216, 67108864, 268435456, 1073741824 bytes
  *
  * An offset at or beyond the file size is skipped; a chunk near the end is truncated.
+ *
+ * MOBI and PDF books (read through a converted EPUB) use a derived id instead, with either
+ * method: MD5("crosspoint-converted-epub:" + the id above). Their positions are XPaths into the
+ * converted EPUB, which KOReader opening the same file natively must never be handed.
  */
 class KOReaderDocumentId {
  public:

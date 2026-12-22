@@ -51,6 +51,9 @@ class MappedInputManager {
   // current action remains available for immediate Home cancellation.
   void update(bool deferHomeButtonAction = false) const;
   bool powerSleepClick() const { return powerSleepFrame; }
+  // A Power click that a blocking loop consumed but that must still sleep the device: the
+  // next main-loop update() reports it as powerSleepClick().
+  void deferPowerSleep() const { deferredPowerSleepFrame = true; }
   bool wasPowerSingleClick() const {
     return powerSingleClickFrame || (wasReleased(Button::Power) && wasShortPowerReleased());
   }

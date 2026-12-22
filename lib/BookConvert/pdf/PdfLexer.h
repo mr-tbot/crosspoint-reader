@@ -21,6 +21,8 @@ class PdfLexer {
   bool ranOffEnd() const { return hitEnd; }
   // Objects (nested ones included) built by the last top-level parseObject().
   size_t lastObjectCount() const;
+  // String bytes held by the objects the last top-level parseObject() built.
+  size_t lastStringBytes() const;
   uint8_t peek() const { return p < n ? b[p] : 0; }
 
   void skipWs();  // whitespace + %comments
@@ -54,4 +56,5 @@ class PdfLexer {
   size_t p = 0;
   bool hitEnd = false;
   size_t objectsLeft = 0;
+  size_t stringBytesLeft = 0;
 };

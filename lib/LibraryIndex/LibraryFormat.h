@@ -32,10 +32,15 @@ inline constexpr char CLIX_MAGIC[4] = {'C', 'L', 'X', '1'};
 // validation and is rebuilt. No previous development format is accepted.
 inline constexpr uint8_t CLIX_FORMAT_VERSION = 2;
 
-// Bump when the fold or a permutation's sort key changes.
-// Forces fold and ranks to be rebuilt while firstSeen values are preserved, so
-// arrival history survives.
+// Bump when the fold, a permutation's sort key, or the set of files the walk lists
+// (isLibraryBookFile) changes. Forces fold and ranks to be rebuilt while firstSeen
+// values are preserved, so arrival history survives. 6: MOBI and PDF books, listed
+// only where they are converted (CROSSPOINT_BOOK_CONVERSION, PSRAM boards).
+#ifdef BOARD_HAS_PSRAM
+inline constexpr uint8_t CLIX_FOLD_VERSION = 6;
+#else
 inline constexpr uint8_t CLIX_FOLD_VERSION = 5;
+#endif
 
 inline constexpr uint32_t CLIX_ALIGN = 512;
 inline constexpr size_t CLIX_FOLD_BYTES = 96;

@@ -21,14 +21,20 @@ constexpr size_t MAX_GS_STACK = 32;
 // Form XObjects over and over would otherwise run for hours or fill PSRAM with text.
 constexpr size_t MAX_PAGE_OPS = 2000000;
 constexpr size_t MAX_PAGE_DECODED = 16u * 1024 * 1024;
-constexpr size_t MAX_PAGE_OUTPUT = 1024 * 1024;
+using PdfText::MAX_PAGE_OUTPUT;
 // Each Do re-reads its XObject from the SD card; later Do operators on the page are ignored.
 constexpr size_t MAX_PAGE_XOBJECTS = 4096;
 // Parsed objects held as operands at once, across nested forms (~80 bytes each).
 constexpr size_t MAX_LIVE_OBJECTS = 32768;
+// String bytes held as operands at once, across nested forms.
+constexpr size_t MAX_LIVE_STRING_BYTES = 512 * 1024;
 // Forms and images that failed to decode are skipped on later invocations; past this
 // many distinct failures every further one is skipped too.
 constexpr size_t MAX_FAILED_XOBJECTS = 64;
+// Operators between progress reports (the content itself needs no reads).
+constexpr size_t OPS_PER_TICK = 65536;
+// Escaping turns one byte of text into at most five ("&amp;").
+constexpr size_t XML_ESCAPE_GROWTH = 5;
 constexpr float TJ_SPACE_GAP = -180.0f;  // thousandths of text space
 
 struct Mat {
@@ -106,6 +112,7 @@ struct Interp {
   size_t decodedLeft = MAX_PAGE_DECODED;
   size_t outLimit = 0;  // output size at which the page stops
   size_t liveObjects = 0;
+  size_t liveStringBytes = 0;
   size_t xobjectsLeft = MAX_PAGE_XOBJECTS;
   bool truncated = false;
   uint32_t failedForms[MAX_FAILED_XOBJECTS] = {};
@@ -116,6 +123,10 @@ struct Interp {
   bool run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& ctm0, int depth);
   void invokeXObject(const std::string& name, const PdfObj* res, const Mat& ctm, int depth);
   const PdfFont* lookupFont(const PdfObj* res, const std::string& name);
+  // Unescaped text one show may still add before the page reaches outLimit.
+  size_t showRoom() const {
+    return asmb.out->size() >= outLimit ? 0 : (outLimit - asmb.out->size()) / XML_ESCAPE_GROWTH;
+  }
 };
 
 float numOf(const PdfObj& o) { return o.isNum() ? (float)o.num : 0.0f; }
@@ -133,7 +144,10 @@ void Interp::invokeXObject(const std::string& name, const PdfObj* res, const Mat
   xobjectsLeft--;
   // Heap scratch keeps recursion frames small (this nests up to 8 deep).
   auto xs = makeUniqueNoThrow<PdfObj[]>(3);
-  if (!xs) return;
+  if (!xs) {
+    doc.noteOutOfMemory();
+    return;
+  }
   const PdfObj* xmap = doc.resolve(res->find("XObject"), xs[0]);
   if (!xmap || !xmap->isDict()) return;
   const PdfObj* entry = xmap->find(name.c_str());
@@ -172,11 +186,11 @@ void Interp::invokeXObject(const std::string& name, const PdfObj* res, const Mat
 
   ByteBuf content;
   const size_t maxOut = decodedLeft < PdfDoc::MAX_DECODED ? decodedLeft : PdfDoc::MAX_DECODED;
-  if (!doc.getStreamData(*form, content, maxOut)) {
+  if (!doc.getStreamData(*form, content, maxOut, 0, true)) {
     failedForms[failedFormCount++] = objNum;
     return;
   }
-  decodedLeft -= content.size();
+  decodedLeft -= content.size();  // cut at maxOut <= decodedLeft
 
   Mat fm;
   if (const PdfObj* mx = form->find("Matrix"); mx && mx->kind == Kind::Array && mx->arr.size() >= 6) {
@@ -200,7 +214,8 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
   std::vector<PdfObj> stack;
   stack.reserve(8);
   std::vector<Mat> gsStack;
-  size_t stackObjects = 0;  // this level's share of liveObjects
+  size_t stackObjects = 0;      // this level's share of liveObjects
+  size_t stackStringBytes = 0;  // and of liveStringBytes
   Mat ctm = ctm0;
   Mat tm, tlm;
   const PdfFont* font = nullptr;
@@ -217,16 +232,23 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
     tlm = mul(t, tlm);
     tm = tlm;
   };
+  // One show can hold a 1 MB string and a CMap entry turns a code into up to 24 bytes, so
+  // decoding itself stops at what the page may still output.
   auto doShow = [&](const std::string& bytes, std::string& utf8, size_t& glyphs) {
     if (bytes.empty()) return;
+    const size_t room = showRoom();
+    if (utf8.size() >= room) {
+      truncated = true;
+      return;
+    }
     if (font) {
       glyphs += bytes.size() / font->codeWidth();
-      if (!font->decode((const uint8_t*)bytes.data(), bytes.size(), utf8)) lostShows++;
+      if (!font->decode((const uint8_t*)bytes.data(), bytes.size(), utf8, room)) lostShows++;
     } else {
       // No Tf seen (malformed content): latin1 passthrough beats losing text.
       glyphs += bytes.size();
-      for (const char ch : bytes) {
-        const uint8_t u = (uint8_t)ch;
+      for (size_t i = 0; i < bytes.size() && utf8.size() < room; i++) {
+        const uint8_t u = (uint8_t)bytes[i];
         if (u >= 0x20) pdfAppendUtf8(utf8, u);
       }
     }
@@ -243,11 +265,11 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
 
   // Bounded: every iteration either consumes >= 1 byte or exits.
   while (!lx.atEnd()) {
-    if (truncated || opsLeft == 0 || asmb.out->size() >= outLimit) {
+    if (truncated || opsLeft == 0 || asmb.out->size() >= outLimit || doc.failure() != ConvertResult::Ok) {
       truncated = true;
       break;
     }
-    opsLeft--;
+    if (--opsLeft % OPS_PER_TICK == 0) doc.tick();
     lx.skipWs();
     if (lx.atEnd()) break;
     const size_t before = lx.pos();
@@ -259,7 +281,9 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
         if (stack.size() < MAX_OPERANDS) {
           stackObjects += lx.lastObjectCount();
           liveObjects += lx.lastObjectCount();
-          if (liveObjects > MAX_LIVE_OBJECTS) {
+          stackStringBytes += lx.lastStringBytes();
+          liveStringBytes += lx.lastStringBytes();
+          if (liveObjects > MAX_LIVE_OBJECTS || liveStringBytes > MAX_LIVE_STRING_BYTES) {
             truncated = true;
             break;
           }
@@ -393,8 +417,11 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
     stack.clear();
     liveObjects -= stackObjects;
     stackObjects = 0;
+    liveStringBytes -= stackStringBytes;
+    stackStringBytes = 0;
   }
   liveObjects -= stackObjects;
+  liveStringBytes -= stackStringBytes;
   return true;
 }
 
@@ -403,7 +430,7 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
 bool PdfText::extractPage(PdfDoc& doc, const PdfDoc::Page& page, PdfFontCache& fonts, std::string& out, bool* anyText,
                           const ImageSink* images) {
   if (anyText) *anyText = false;
-  fonts.trim();
+  fonts.startPage();
 
   PdfObj pageDict;
   if (!doc.loadObject(page.objNum, pageDict) || !pageDict.isDict()) return false;
@@ -413,16 +440,17 @@ bool PdfText::extractPage(PdfDoc& doc, const PdfDoc::Page& page, PdfFontCache& f
   PdfObj cStore;
   const PdfObj* contents = doc.resolve(pageDict.find("Contents"), cStore);
   if (!contents) return true;  // blank page
+  // Past MAX_DECODED the content is cut: the text before the cut is kept.
   auto appendStream = [&](const PdfObj& stm) {
+    if (content.size() + 1 >= PdfDoc::MAX_DECODED) return;
     ByteBuf d;
-    if (!doc.getStreamData(stm, d, PdfDoc::MAX_DECODED)) return;
-    if (content.size() + d.size() + 1 > PdfDoc::MAX_DECODED) return;
-    content.append(d.data(), d.size());
+    if (!doc.getStreamData(stm, d, PdfDoc::MAX_DECODED - content.size() - 1, 0, true)) return;
     const uint8_t nl = '\n';
-    content.append(&nl, 1);
+    if (!content.append(d.data(), d.size()) || !content.append(&nl, 1)) doc.noteOutOfMemory();
   };
   if (contents->kind == PdfObj::Kind::Stream) {
-    appendStream(*contents);
+    // One stream (the usual case) is interpreted where it was decoded, without a copy.
+    if (!doc.getStreamData(*contents, content, PdfDoc::MAX_DECODED, 0, true)) content.clear();
   } else if (contents->kind == PdfObj::Kind::Array) {
     for (const auto& el : contents->arr) {
       PdfObj es;

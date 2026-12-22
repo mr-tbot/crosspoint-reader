@@ -16,6 +16,14 @@
 // multi-megabyte decoded-stream buffers this library moves around.
 class ByteBuf {
  public:
+  // Growth to LARGE bytes or more needs a free PSRAM block KEEP_FREE bytes larger, which
+  // leaves room for the bounded std::string/std::vector work around it (those abort on OOM).
+  static constexpr size_t LARGE = 64 * 1024;
+  static constexpr size_t KEEP_FREE = 1024 * 1024;
+  // Allocations refused so far. A conversion that saw one fails with NoMemory, so what it
+  // produces never depends on how much memory happened to be free.
+  static inline uint32_t failedAllocations = 0;
+
   ByteBuf() = default;
   // The defaulted moves would move the pointer but copy len/cap, leaving the
   // moved-from buffer claiming a non-zero size over null data -- size() lies and
@@ -51,6 +59,12 @@ class ByteBuf {
   void truncate(size_t newLen) {
     if (newLen < len) len = newLen;
   }
+  // Hands the storage over; the buffer is empty afterwards.
+  std::unique_ptr<uint8_t[]> release() {
+    len = 0;
+    cap = 0;
+    return std::move(d);
+  }
 
  private:
   std::unique_ptr<uint8_t[]> d;
@@ -70,10 +84,20 @@ class PdfDoc {
     uint32_t resourceOwner = 0;  // the page or ancestor node whose /Resources apply; 0 = none
   };
 
-  static constexpr size_t MAX_DECODED = 4u * 1024 * 1024;  // decoded stream cap
+  // Decoded size of one stream (page contents, forms, object and xref streams). Real ones
+  // are far smaller; decoding one can briefly hold the raw bytes and 2.5 times this.
+  static constexpr size_t MAX_DECODED = 2u * 1024 * 1024;
 
-  // Opens + indexes the document. Encrypted documents return Drm.
-  ConvertResult open(const std::string& path);
+  // Opens + indexes the document. Encrypted documents return Drm. progress is reported
+  // (at progressPercent) every few reads for as long as the document is open.
+  ConvertResult open(const std::string& path, const ConvertProgress& progress);
+  // Reports progress now: the caller's chance to cancel, yield and feed the watchdog.
+  void tick();
+  void setProgressPercent(int percent) { progressPercent = percent; }
+  // Ok, or why the conversion must not be kept: cancelled, a read error, or memory that
+  // ran out. Reading and decoding stop working once it is not Ok.
+  ConvertResult failure() const;
+  void noteOutOfMemory() { outOfMemory = true; }
 
   // Load object N. False = unusable object (caller degrades gracefully).
   bool loadObject(uint32_t num, PdfObj& out, int depth = 0);
@@ -81,8 +105,11 @@ class PdfDoc {
   // unchanged. Returns nullptr when the chain is broken.
   const PdfObj* resolve(const PdfObj* o, PdfObj& storage, int depth = 0);
   // Decode a Stream object's data through its /Filter chain. False when the
-  // stream is corrupt or uses an unsupported filter (DCT/JPX/LZW/...).
-  bool getStreamData(const PdfObj& stream, ByteBuf& out, size_t maxOut);
+  // stream is corrupt, decodes to more than maxOut bytes, or uses an unsupported
+  // filter (DCT/JPX/LZW/...). sizeHint: the expected decoded size, reserved up front.
+  // With cut, a stream that decodes to more than maxOut keeps its first maxOut bytes
+  // instead (content streams: the text before the cut is still worth having).
+  bool getStreamData(const PdfObj& stream, ByteBuf& out, size_t maxOut, size_t sizeHint = 0, bool cut = false);
   // Raw (still encoded) stream bytes. Used for /DCTDecode image passthrough,
   // where the encoded JPEG *is* the wanted output.
   bool getRawStream(const PdfObj& stream, ByteBuf& out, size_t maxOut);
@@ -95,7 +122,25 @@ class PdfDoc {
   static constexpr uint32_t MAX_OBJECTS = 262144;
   static constexpr int MAX_XREF_SECTIONS = 32;
   static constexpr size_t MAX_PAGES = 5000;
+  // Page-tree nodes visited, pages included: a balanced tree of MAX_PAGES pages needs far
+  // fewer, and each costs at least one object read.
+  static constexpr size_t MAX_PAGE_TREE_NODES = 20000;
   static constexpr size_t MAX_OBJ_WINDOW = 2u * 1024 * 1024;
+  // First read window for one object: most objects are a few hundred bytes, and the
+  // window grows when the object runs past it.
+  static constexpr size_t FIRST_OBJ_WINDOW = 2048;
+  // Decoded object streams kept for reuse, together. Real ones are tens of KB.
+  static constexpr size_t OBJSTM_CACHE_BYTES = 2u * 1024 * 1024;
+  // Object-stream bytes decoded per document, cache misses included: the larger of these
+  // two. Objects whose stream would go past it are unusable. A real file decodes each of its
+  // object streams about once; a crafted one can make two large streams evict each other on
+  // every object it asks for.
+  static constexpr size_t OBJSTM_DECODE_MIN = 64u * 1024 * 1024;
+  static constexpr size_t OBJSTM_DECODE_PER_FILE_BYTE = 32;
+  // Decoded bytes between progress reports while inflating: decoding needs no reads.
+  static constexpr size_t INFLATE_BYTES_PER_TICK = 1024 * 1024;
+  // Reads between progress reports. Each is at most a few KB except the large stream reads.
+  static constexpr uint32_t READS_PER_TICK = 64;
 
   struct XrefEntry {
     uint32_t val = 0;     // type 1: file offset; type 2: objstm object number
@@ -123,22 +168,38 @@ class PdfDoc {
   void storeXref(uint32_t num, uint8_t type, uint32_t val, uint16_t aux);
   bool loadObjectAt(uint32_t ofs, uint32_t expectNum, PdfObj& out, int depth);
   bool loadFromObjStm(uint32_t stmNum, uint32_t wantNum, PdfObj& out, int depth);
-  bool applyFilter(const std::string& name, const PdfObj* parms, ByteBuf& in, ByteBuf& out, size_t maxOut);
+  bool applyFilter(const std::string& name, const PdfObj* parms, ByteBuf& in, ByteBuf& out, size_t maxOut, bool cut);
   bool applyPredictor(const PdfObj* parms, ByteBuf& buf);
-  bool inflateAll(const uint8_t* src, size_t len, ByteBuf& out, size_t maxOut);
+  bool inflateAll(const uint8_t* src, size_t len, ByteBuf& out, size_t maxOut, bool cut);
+  bool readHexStream(const PdfObj& stream, ByteBuf& out, size_t maxOut, size_t sizeHint);
   bool collectPages(uint32_t nodeNum, uint32_t inheritedResOwner, int depth);
 
   HalFile file;
   uint32_t fsize = 0;
-  uint32_t headerOfs = 0;  // offset of %PDF- when junk precedes the header
-  std::vector<XrefEntry> xref;
+  uint32_t headerOfs = 0;             // offset of %PDF- when junk precedes the header
+  std::unique_ptr<XrefEntry[]> xref;  // nothrow: up to MAX_OBJECTS entries (2 MB)
+  uint32_t xrefCount = 0;
   uint32_t rootNum = 0;
   uint32_t infoNum = 0;
   bool encrypted = false;
   PdfObj infoDict;
   std::vector<Page> pageList;
-  std::vector<uint32_t> visitedNodes;  // page-tree cycle guard, kept sorted
-  ObjStmSlot objStmCache[4];           // ponytail: tiny LRU; grow if ObjStm-heavy PDFs thrash
+  std::unique_ptr<uint8_t[]> visitedNodes;  // page-tree cycle guard: one bit per object
+  size_t visitedCount = 0;
+  ObjStmSlot objStmCache[4];  // ponytail: tiny LRU; grow if ObjStm-heavy PDFs thrash
   uint32_t objStmClock = 0;
+  size_t objStmDecodeLeft = 0;
+  uint32_t failedObjStm[8] = {};  // object streams that did not decode, not tried again
+  uint32_t failedObjStmNext = 0;
+  size_t inflated = 0;  // bytes inflated so far, failed streams included
+  size_t inflatedAtTick = 0;
   ByteBuf window;  // reused object-parse window
+
+  const ConvertProgress* progress = nullptr;
+  int progressPercent = 0;
+  uint32_t readsSinceTick = 0;
+  uint32_t failedAllocationsAtOpen = 0;
+  bool cancelled = false;
+  bool readError = false;
+  bool outOfMemory = false;
 };

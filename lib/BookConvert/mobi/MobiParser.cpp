@@ -21,6 +21,16 @@ constexpr uint16_t COMPRESSION_HUFF = 17480;  // 0x4448 'DH'
 // EXTH blocks hold a few dozen entries).
 constexpr uint32_t MAX_RECORD_BYTES = 1u << 20;
 constexpr uint32_t MAX_EXTH_ENTRIES = 1024;
+// A text record holds at most the header's 16-bit record size of text, so no record may
+// decompress to more. It also bounds the HUFF work between two progress reports.
+constexpr uint32_t MAX_RECORD_TEXT = 1u << 16;
+// Bytes of a CDIC record a phrase can address: a 16-bit index slot for each of up to
+// 2^16 codes, and phrases start below 16 + 0xFFFF and are at most 0x7FFF long.
+constexpr uint32_t MAX_CDIC_BYTES = 16 + 2 * (1u << 16);
+// All CDIC records together. Real dictionaries are a handful of records totalling a few
+// hundred KB; the whole set stays resident for the conversion.
+constexpr uint32_t MAX_CDIC_TOTAL = 2u << 20;
+constexpr uint32_t MAX_CDIC_RECORDS = 256;
 
 // Trailing-entry size: backward varint over the record's last 4 bytes
 // (mobi_unpack getSizeOfTrailingDataEntry). Returned size includes itself.
@@ -56,6 +66,8 @@ const char* MobiParser::errorString() const {
       return "decompression failed";
     case Error::Oom:
       return "out of memory";
+    case Error::ReadFailed:
+      return "read failed";
   }
   return "unknown";
 }
@@ -117,9 +129,10 @@ bool MobiParser::readRecordOffsets() {
   return true;
 }
 
-bool MobiParser::readRecord(uint16_t index, std::vector<uint8_t>& out) {
+bool MobiParser::readRecord(uint16_t index, std::vector<uint8_t>& out, const uint32_t maxLen) {
   if (index >= numRecords) return false;
-  const uint32_t len = recordOffsets[index + 1] - recordOffsets[index];
+  uint32_t len = recordOffsets[index + 1] - recordOffsets[index];
+  if (len > maxLen) len = maxLen;
   // Record lengths come straight from the file. A corrupt table can claim
   // hundreds of MB; resize() would abort() (no exceptions) long before the
   // allocator returns. MOBI records are 4-8 KB in practice.
@@ -130,12 +143,12 @@ bool MobiParser::readRecord(uint16_t index, std::vector<uint8_t>& out) {
   }
   out.clear();
   out.resize(len);
-  if (out.size() != len) {
-    err = Error::Oom;
+  if (!file->seek(recordOffsets[index]) || file->read(out.data(), len) != (int)len) {
+    LOG_ERR("MOBI", "record %u: read failed", index);
+    err = Error::ReadFailed;
     return false;
   }
-  if (!file->seek(recordOffsets[index])) return false;
-  return file->read(out.data(), len) == (int)len;
+  return true;
 }
 
 bool MobiParser::parseRecord0() {
@@ -219,7 +232,7 @@ bool MobiParser::parseRecord0() {
           bookTitle.assign((const char*)data, dataLen);
         } else if (type == 201 && dataLen >= 4 && len >= 12) {
           const uint32_t off = be32(data);
-          if (off != 0xFFFFFFFF) coverOffset = (int32_t)off + 1;  // to 1-based recindex
+          if (off < 0xFFFF) coverOffset = (int32_t)off + 1;  // to 1-based recindex
         }
         pos += len;
       }
@@ -231,7 +244,8 @@ bool MobiParser::parseRecord0() {
 
 bool MobiParser::parseHuffCdic() {
   // Subtraction form: huffRecord + huffCount is uint32 and wraps on crafted values.
-  if (huffRecord == 0 || huffCount < 2 || huffRecord > numRecords || huffCount > numRecords - huffRecord) {
+  if (huffRecord == 0 || huffCount < 2 || huffCount > MAX_CDIC_RECORDS + 1 || huffRecord > numRecords ||
+      huffCount > numRecords - huffRecord) {
     LOG_ERR("MOBI", "bad header: huff rec=%lu count=%lu of %u", (unsigned long)huffRecord, (unsigned long)huffCount,
             numRecords);
     err = Error::BadHeader;
@@ -271,10 +285,18 @@ bool MobiParser::parseHuffCdic() {
   }
 
   // CDIC phrase dictionaries.
+  uint32_t cdicTotal = 0;
+  huff->dicts.reserve(huffCount - 1);
   for (uint32_t i = 1; i < huffCount; i++) {
     std::vector<uint8_t> cdic;
-    if (!readRecord((uint16_t)(huffRecord + i), cdic) || cdic.size() < 16 || memcmp(cdic.data(), "CDIC", 4) != 0) {
-      LOG_ERR("MOBI", "bad header: CDIC %lu invalid", (unsigned long)i);
+    if (!readRecord((uint16_t)(huffRecord + i), cdic, MAX_CDIC_BYTES)) {
+      if (err == Error::ReadFailed) return false;
+      cdic.clear();
+    }
+    cdicTotal += cdic.size();
+    if (cdic.size() < 16 || memcmp(cdic.data(), "CDIC", 4) != 0 || cdicTotal > MAX_CDIC_TOTAL) {
+      LOG_ERR("MOBI", "bad header: CDIC %lu invalid or dictionary over %lu bytes", (unsigned long)i,
+              (unsigned long)MAX_CDIC_TOTAL);
       err = Error::BadHeader;
       return false;
     }
@@ -436,7 +458,9 @@ uint32_t MobiParser::decompressHuffCdic(const uint8_t* src, uint32_t srcLen, uin
         n -= (int)codelen;
         bitsleft -= codelen;
         if (bitsleft < 0) return;  // normal end of stream
-        const uint32_t r = (uint32_t)(((uint64_t)maxcode - code) >> (32 - codelen));
+        // 32-bit wraparound is part of the format: maxcode + 1 may exceed 2^codelen, and
+        // the stored maxcode is that value modulo 2^32.
+        const uint32_t r = (maxcode - code) >> (32 - codelen);
         emitPhrase(r, depth);
       }
     }
@@ -451,27 +475,34 @@ uint32_t MobiParser::readRawText(uint8_t* dst, uint32_t dstLen, const ConvertPro
   if (!file) return 0;
   uint32_t written = 0;
   std::vector<uint8_t> rec;
+  uint32_t reportedAt = 0;  // written, at the last report
   for (uint32_t i = 1; i <= textRecordCount && written < dstLen; i++) {
-    if ((i & 3) == 1 && !progress.report(static_cast<int>(i * 30 / (textRecordCount + 1u)))) {
-      if (cancelled) *cancelled = true;
-      return 0;
+    // Every 16 records, or sooner once 64 KB of text came out: a record yields at most
+    // MAX_RECORD_TEXT, so the work between reports stays bounded.
+    if (i % 16 == 1 || written - reportedAt >= 64 * 1024) {
+      reportedAt = written;
+      if (!progress.report(static_cast<int>(i * 30 / (textRecordCount + 1u)))) {
+        if (cancelled) *cancelled = true;
+        return 0;
+      }
     }
     if (!readRecord(static_cast<uint16_t>(i), rec)) {
-      err = Error::Decompress;
+      if (err != Error::ReadFailed) err = Error::Decompress;
       return 0;
     }
     const uint32_t payload = trimTrailingEntries(rec.data(), (uint32_t)rec.size());
+    const uint32_t cap = dstLen - written < MAX_RECORD_TEXT ? dstLen - written : MAX_RECORD_TEXT;
     uint32_t n = 0;
     switch (compression) {
       case COMPRESSION_NONE:
-        n = payload < dstLen - written ? payload : dstLen - written;
+        n = payload < cap ? payload : cap;
         memcpy(dst + written, rec.data(), n);
         break;
       case COMPRESSION_PALMDOC:
-        n = decompressPalmDoc(rec.data(), payload, dst + written, dstLen - written);
+        n = decompressPalmDoc(rec.data(), payload, dst + written, cap);
         break;
       case COMPRESSION_HUFF:
-        n = decompressHuffCdic(rec.data(), payload, dst + written, dstLen - written);
+        n = decompressHuffCdic(rec.data(), payload, dst + written, cap);
         if (n == 0 && payload > 0) {
           err = Error::Decompress;
           return 0;
@@ -489,22 +520,25 @@ uint16_t MobiParser::imageCount() const {
   return last >= firstImageRecord ? (last - firstImageRecord + 1) : 0;
 }
 
-std::vector<uint8_t> MobiParser::readImage(uint16_t recindex) {
-  std::vector<uint8_t> out;
-  if (recindex == 0 || firstImageRecord == 0) return out;
+bool MobiParser::readImage(uint16_t recindex, std::vector<uint8_t>& out) {
+  out.clear();
+  if (recindex == 0 || firstImageRecord == 0) return true;
   const uint32_t abs = (uint32_t)firstImageRecord + recindex - 1;
-  if (abs >= numRecords) return out;
-  if (!readRecord((uint16_t)abs, out)) out.clear();
-  // Only pass through real raster formats (records here also hold FLIS/FCIS
-  // and other metadata records that are not images).
-  if (out.size() >= 4) {
-    const bool jpeg = out[0] == 0xFF && out[1] == 0xD8;
-    const bool png = out[0] == 0x89 && out[1] == 'P';
-    const bool gif = out[0] == 'G' && out[1] == 'I' && out[2] == 'F';
-    const bool bmp = out[0] == 'B' && out[1] == 'M';
-    if (!jpeg && !png && !gif && !bmp) out.clear();
-  } else {
-    out.clear();
+  if (abs >= numRecords) return true;
+  const uint32_t len = recordOffsets[abs + 1] - recordOffsets[abs];
+  if (len < 4 || len > MAX_RECORD_BYTES) return true;
+  // Only real raster formats pass (records here also hold FLIS/FCIS and other metadata
+  // records that are not images); the signature is checked before the whole record is read.
+  uint8_t sig[4];
+  if (!file->seek(recordOffsets[abs]) || file->read(sig, sizeof(sig)) != (int)sizeof(sig)) {
+    LOG_ERR("MOBI", "image record %lu: read failed", (unsigned long)abs);
+    err = Error::ReadFailed;
+    return false;
   }
-  return out;
+  const bool jpeg = sig[0] == 0xFF && sig[1] == 0xD8;
+  const bool png = sig[0] == 0x89 && sig[1] == 'P';
+  const bool gif = sig[0] == 'G' && sig[1] == 'I' && sig[2] == 'F';
+  const bool bmp = sig[0] == 'B' && sig[1] == 'M';
+  if (!jpeg && !png && !gif && !bmp) return true;
+  return readRecord((uint16_t)abs, out);
 }

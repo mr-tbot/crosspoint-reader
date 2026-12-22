@@ -13,6 +13,9 @@
 // invokes them, so illustrations land in reading order.
 namespace PdfText {
 
+// Markup one page may add to the output (text, paragraphs and image references).
+constexpr size_t MAX_PAGE_OUTPUT = 1024 * 1024;
+
 // Called for each image XObject the content stream invokes (`Do`), in reading
 // order, including inside Form XObjects. `objNum` is the XObject's object
 // number for de-duplication, or 0 when it is not an indirect object. `res` is
