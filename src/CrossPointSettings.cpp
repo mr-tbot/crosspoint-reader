@@ -18,8 +18,12 @@
 #include "ReaderLineSpacing.h"
 #include "SettingsList.h"
 #include "fontIds.h"
+#include "util/MurphyLegacySettings.h"
 #include "util/ParagraphIndentMigration.h"
 #include "util/PluginLocations.h"
+
+static_assert(murphy_legacy::lineSpacingIndex(0, false) == CrossPointSettings::LINE_SPACING_120 &&
+              murphy_legacy::lineSpacingIndex(2, true) == CrossPointSettings::LINE_SPACING_145);
 
 namespace {
 
@@ -248,6 +252,14 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   if (doc["lineHeight"].isNull() && doc["lineSpacing"].is<uint8_t>()) {
     const int legacyValue = doc["lineSpacing"].as<uint8_t>();
     lineSpacing = legacyValue + 1 < LINE_COMPRESSION_COUNT ? static_cast<uint8_t>(legacyValue + 1) : LINE_SPACING_120;
+#if FREEINK_DEVICE_MURPHY
+    // A file from the earlier Murphy M3 firmware keeps its line pitch rather than its label.
+    if (!doc["murphyReaderDefaultsV2"].isNull()) {
+      const int murphy = murphy_legacy::lineSpacingIndex(legacyValue, (doc["fontFamily"] | STORED_NOTOSANS) ==
+                                                                          LEGACY_NOTOSERIF);
+      if (murphy >= 0) lineSpacing = static_cast<uint8_t>(murphy);
+    }
+#endif
     needsResave = true;
   }
   // Front button remap — managed by RemapFrontButtons sub-activity, not in SettingsList.
