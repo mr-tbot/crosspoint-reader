@@ -37,7 +37,13 @@ const esp_partition_t* partition = nullptr;
 
 bool open(uint32_t* size) {
   if (partition == nullptr) {
+#ifdef CROSSPOINT_HOSTED_APP
+    // Installed as one app among others (a boot manager owns the partition table): a "spiffs"
+    // partition there belongs to some other firmware. Only a partition with our own label is ours.
+    partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "cpcache");
+#else
     partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
+#endif
   }
   if (partition == nullptr) return false;
   *size = partition->size;

@@ -276,8 +276,14 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
   // Resolve destination first so we can size-check during validation. The full image-integrity
   // pass below verifies header, segment table, XOR checksum and SHA256 trailer end-to-end before
   // we touch otadata, so a truncated/corrupted .bin can never become the next boot target.
+#ifdef CROSSPOINT_HOSTED_APP
+  // A boot manager owns the partition table: the "next" OTA slot is another firmware's, not ours.
+  LOG_ERR("FLASH", "self-update is off in a hosted build: install the new image with the boot manager");
+  return Result::NO_PARTITION;
+#endif
   const esp_partition_t* dest = esp_ota_get_next_update_partition(nullptr);
-  if (!dest) {
+  // With a single OTA slot the "next" partition is the running one: writing it would erase ourselves.
+  if (!dest || dest == esp_ota_get_running_partition()) {
     LOG_ERR("FLASH", "no next-update partition");
     return Result::NO_PARTITION;
   }

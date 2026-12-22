@@ -111,8 +111,13 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   // ourselves and stream the firmware through HttpDownloader, which runs over
   // wolfSSL when FREEINK_NET_WOLFSSL is set, reusing its redirect handling for the
   // GitHub -> CDN hop.
+#ifdef CROSSPOINT_HOSTED_APP
+  // A boot manager owns the partition table: the "next" OTA slot is another firmware's, not ours.
+  LOG_ERR("OTA", "self-update is off in a hosted build");
+  return INTERNAL_UPDATE_ERROR;
+#endif
   const esp_partition_t* updatePartition = esp_ota_get_next_update_partition(nullptr);
-  if (!updatePartition) {
+  if (!updatePartition || updatePartition == esp_ota_get_running_partition()) {
     LOG_ERR("OTA", "No OTA partition available");
     return INTERNAL_UPDATE_ERROR;
   }
