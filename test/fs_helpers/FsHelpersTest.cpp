@@ -40,6 +40,22 @@ TEST(ReflowableBookExtension, IncludesTextFormatsAndExcludesImageBooks) {
   }
 }
 
+TEST(ConvertibleBookExtension, MatchesMobiFamilyAndPdfOnlyWhereConversionIsBuilt) {
+  for (const auto path : {"a.mobi"sv, "a.AZW"sv, "a.azw3"sv, "a.prc"sv}) {
+    EXPECT_TRUE(FsHelpers::hasMobiExtension(path));
+  }
+  EXPECT_TRUE(FsHelpers::hasPdfExtension("/Books/a.Pdf"sv));
+  for (const auto path : {"a.mobi"sv, "a.AZW"sv, "a.azw3"sv, "a.prc"sv, "/Books/a.Pdf"sv}) {
+    // Offered only where the build can convert them (PSRAM boards).
+    EXPECT_EQ(FsHelpers::hasConvertibleBookExtension(path), CROSSPOINT_BOOK_CONVERSION == 1);
+    EXPECT_EQ(FsHelpers::hasReflowableBookExtension(path), CROSSPOINT_BOOK_CONVERSION == 1);
+  }
+  for (const auto path : {"a.epub"sv, "a.mobi.part"sv, "a.azw4"sv, "pdf"sv, ""sv}) {
+    EXPECT_FALSE(FsHelpers::hasMobiExtension(path));
+    EXPECT_FALSE(FsHelpers::hasPdfExtension(path));
+  }
+}
+
 TEST(IsSafePathComponent, AcceptsNamesWithRepeatedDots) {
   EXPECT_TRUE(FsHelpers::isSafePathComponent("volume..2.epub"sv));
   EXPECT_TRUE(FsHelpers::isSafePathComponent("notes...txt"sv));
