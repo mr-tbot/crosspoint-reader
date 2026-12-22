@@ -1,3 +1,9 @@
+// First: HalGPIO.h defines the X4's EPD_* pin macros, which would rewrite the
+// T-Deck Pro's pin constants of the same names.
+#if FREEINK_DEVICE_TDECK_PRO_V10
+#include <BoardTDeckPro.h>
+#endif
+
 #include <BatteryMonitor.h>
 #include <HalGPIO.h>
 #include <Logging.h>
@@ -131,6 +137,24 @@ void HalGPIO::begin() {
 #else
   _deviceType = DeviceType::X4;
 #endif
+#if FREEINK_DEVICE_MURPHY
+  // GPIO0 is both OK and power. The profile's five-key style reports a press as both
+  // at once, so every OK click was also a power click. The shared-pin style reports a
+  // click as OK and a hold as power, as on other boards that share the key.
+  BoardConfig::ACTIVE.inputStyle = BoardConfig::InputStyle::DigitalConfirmPowerHold;
+#endif
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  // Before touch and the SD card: parks the chip selects of the shared SPI bus, starts
+  // I2C and checks the hardware revision. On another revision it drives no
+  // revision-specific pin and turns touch off (the V1.0 touch reset is another
+  // revision's backlight or rail); setup() then shows boardMismatchText().
+  {
+    const BoardTDeckPro::ProbeResult& probe = BoardTDeckPro::begin();
+    LOG_INF("HW", "T-Deck Pro probe: 0x20=%d 0x5A=%d 0x23=%d -> %s (build: %s)", probe.ack20, probe.ack5A,
+            probe.ack23, BoardTDeckPro::revisionName(probe.detected),
+            BoardTDeckPro::revisionName(BoardTDeckPro::BUILD_PINS.revision));
+  }
+#endif
   if (BoardConfig::ACTIVE.usbDetect >= 0 && !BoardConfig::ACTIVE.usbDetectActiveHigh) {
     pinMode(BoardConfig::ACTIVE.usbDetect, INPUT_PULLUP);
   }
@@ -166,6 +190,12 @@ void HalGPIO::begin() {
         []() -> uint8_t { return BoardT5S3::readButton() ? static_cast<uint8_t>(1U << InputManager::BTN_DOWN) : 0; });
   }
 #endif
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  // The keyboard's navigation keys arrive through InputManager's button hook.
+  if (BoardTDeckPro::probeResult().matches && !BoardTDeckPro::beginKeyboard()) {
+    LOG_ERR("HW", "T-Deck Pro keyboard (TCA8418) did not answer");
+  }
+#endif
 }
 
 void HalGPIO::update() {
@@ -177,6 +207,15 @@ void HalGPIO::update() {
   } else if (tapPhase == 1 && millis() - tapDownMs >= tapHoldMs) {
     tapPhase = 2;
   }
+#endif
+#if FREEINK_DEVICE_MURPHY
+  // OK is the board's only key besides up and down, so a hold released before the
+  // sleep hold is Back. The hold that woke the board does not count: the key must
+  // have been seen up before the press.
+  sharedKeyBack = sharedKeyHold && inputMgr.wasReleased(BTN_POWER);
+  if (inputMgr.wasReleased(BTN_POWER)) sharedKeyHold = false;
+  if (inputMgr.wasPressed(BTN_POWER)) sharedKeyHold = sharedKeySeenUp;
+  if (!inputMgr.isPowerButtonPhysicallyPressed()) sharedKeySeenUp = true;
 #endif
   const uint8_t pageButtons = inputMgr.capacitivePageButtonMask();
   capacitivePagePressed = (pageButtons & ~previousCapacitivePageButtons) != 0;
@@ -192,13 +231,81 @@ bool HalGPIO::isPressed(uint8_t buttonIndex) const { return inputMgr.isPressed(b
 
 void HalGPIO::prepareForDeepSleep() {
   if (!inputMgr.prepareForDeepSleep()) LOG_ERR("GPIO", "Failed to put touch controller to sleep");
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  // Rails off and held, chip selects held, keyboard FIFO drained.
+  BoardTDeckPro::prepareForSleep();
+#endif
 }
 
-bool HalGPIO::wasPressed(uint8_t buttonIndex) const { return inputMgr.wasPressed(buttonIndex); }
+bool HalGPIO::hasKeyboard() const {
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  return BoardTDeckPro::probeResult().matches;
+#else
+  return false;
+#endif
+}
+
+void HalGPIO::setTextEntry(const bool on) {
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  BoardTDeckPro::setTextEntry(on);
+#else
+  (void)on;
+#endif
+}
+
+bool HalGPIO::popTypedKey(TypedKey& out) {
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  freeink::KeyEvent event;
+  while (BoardTDeckPro::popKey(event)) {
+    out = TypedKey{};
+    switch (event.special) {
+      case freeink::SpecialKey::Enter:
+        out.special = TypedKey::Special::Enter;
+        return true;
+      case freeink::SpecialKey::Backspace:
+        out.special = TypedKey::Special::Backspace;
+        return true;
+      case freeink::SpecialKey::Escape:
+        out.special = TypedKey::Special::Escape;
+        return true;
+      default:
+        break;
+    }
+    if (event.ch >= 0x20 && event.ch < 0x7F) {
+      out.ch = event.ch;
+      return true;
+    }
+  }
+#else
+  (void)out;
+#endif
+  return false;
+}
+
+const char* HalGPIO::boardMismatchText() const {
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  return BoardTDeckPro::revisionMismatchText();
+#else
+  return nullptr;
+#endif
+}
+
+bool HalGPIO::wasPressed(uint8_t buttonIndex) const {
+#if FREEINK_DEVICE_MURPHY
+  if (buttonIndex == BTN_BACK && sharedKeyBack) return true;
+#endif
+  return inputMgr.wasPressed(buttonIndex);
+}
 
 bool HalGPIO::wasAnyPressed() const { return inputMgr.wasAnyPressed(); }
 
-bool HalGPIO::wasReleased(uint8_t buttonIndex) const { return inputMgr.wasReleased(buttonIndex); }
+bool HalGPIO::wasReleased(uint8_t buttonIndex) const {
+#if FREEINK_DEVICE_MURPHY
+  // The hold became Back: it is not also a power release.
+  if (sharedKeyBack) return buttonIndex == BTN_BACK;
+#endif
+  return inputMgr.wasReleased(buttonIndex);
+}
 
 bool HalGPIO::wasAnyReleased() const { return inputMgr.wasAnyReleased(); }
 
@@ -206,6 +313,10 @@ bool HalGPIO::rawInputActive() {
   if (inputMgr.isPowerButtonPhysicallyPressed()) return true;
 #if FREEINK_DEVICE_LILYGO
   if (BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 && BoardT5S3::readButton()) return true;
+#endif
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  // The keyboard holds its INT line low while key events wait in its FIFO.
+  if (hasKeyboard() && digitalRead(BoardTDeckPro::pins::KEYBOARD_INT) == LOW) return true;
 #endif
   // XteinkAdcLadder profiles hold ladder button numbers in these fields, not GPIOs.
   if (BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::XteinkAdcLadder) {

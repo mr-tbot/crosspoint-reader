@@ -88,6 +88,12 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio, const bool wakeOnHeldButton)
   Frontlight.setOn(false);
   gpio.prepareForDeepSleep();
 #endif
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  // The CST328 sleep command, then the board hook: unused rails off and held,
+  // shared-bus chip selects held, keyboard FIFO drained so its INT line is idle.
+  // Wake stays on BOOT alone (deepSleepUntilPowerButton below), as the vendor does.
+  gpio.prepareForDeepSleep();
+#endif
 #ifdef ENABLE_SERIAL_LOG
   // Tear down HWCDC so the host sees a clean disconnect and the peripheral
   // doesn't hold power domains that interfere with USB-powered GPIO wake.

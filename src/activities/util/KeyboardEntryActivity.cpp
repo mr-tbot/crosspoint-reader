@@ -160,10 +160,19 @@ void KeyboardEntryActivity::onEnter() {
   touchRouter.holdMs = TOUCH_LONG_PRESS_MS;
   touchRouter.overrideHoldMs = TOUCH_DEL_LONG_PRESS_MS;
   interactionsReady = false;
+#if CROSSPOINT_HW_KEYBOARD
+  // Keys type into the field instead of moving the selection.
+  if (gpio.hasKeyboard()) gpio.setTextEntry(true);
+#endif
   requestUpdate();
 }
 
-void KeyboardEntryActivity::onExit() { Activity::onExit(); }
+void KeyboardEntryActivity::onExit() {
+#if CROSSPOINT_HW_KEYBOARD
+  gpio.setTextEntry(false);
+#endif
+  Activity::onExit();
+}
 
 const fui::KeyboardLayout& KeyboardEntryActivity::currentLayout() const {
   if (symbols) return fui::builtinKeyboardLayout(layoutId, shifted, true);
@@ -549,6 +558,34 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
 }
 
 void KeyboardEntryActivity::loop() {
+#if CROSSPOINT_HW_KEYBOARD
+  // Hardware keyboard: Enter saves, Alt+Backspace (Escape) cancels.
+  bool typed = false;
+  HalGPIO::TypedKey key;
+  while (gpio.popTypedKey(key)) {
+    using Special = HalGPIO::TypedKey::Special;
+    if (key.special == Special::Enter) {
+      onComplete(text);
+      return;
+    }
+    if (key.special == Special::Escape) {
+      onCancel();
+      return;
+    }
+    if (key.special == Special::Backspace) {
+      typed |= backspaceUtf8();
+    } else {
+      const char out[2] = {key.ch, '\0'};
+      insertUtf8(out);
+      typed = true;
+    }
+  }
+  if (typed) {
+    cursorMode = false;
+    hintVisible = false;
+    requestUpdate();
+  }
+#endif
   int tx = 0;
   int ty = 0;
 

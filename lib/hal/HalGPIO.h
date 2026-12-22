@@ -38,6 +38,13 @@
 #define QMI8658_WHO_AM_I_REG 0x00    // WHO_AM_I command code
 #define QMI8658_WHO_AM_I_VALUE 0x05  // WHO_AM_I expected value
 
+// Boards with a hardware keyboard (LilyGo T-Deck Pro). Text fields read typed keys
+// through HalGPIO::popTypedKey(); callers gate on this so other HAL implementations
+// (the simulator's) need not provide it.
+#ifndef CROSSPOINT_HW_KEYBOARD
+#define CROSSPOINT_HW_KEYBOARD FREEINK_DEVICE_TDECK_PRO_V10
+#endif
+
 class HalGPIO {
 #if CROSSPOINT_EMULATED == 0
   InputManager inputMgr;
@@ -47,6 +54,12 @@ class HalGPIO {
   bool usbStateChanged = false;
   uint8_t previousCapacitivePageButtons = 0;
   bool capacitivePagePressed = false;
+#if FREEINK_DEVICE_MURPHY
+  // OK held past the power hold (400 ms) and released before the sleep hold: Back.
+  bool sharedKeyBack = false;
+  bool sharedKeySeenUp = false;  // the key was up at some point since boot
+  bool sharedKeyHold = false;    // the current power hold began after that
+#endif
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
   // Synthetic tap from the serial CMD:TAP hook: phase 1 = finger down, 2 = lifted.
   float tapNx = 0.0f;
@@ -166,6 +179,21 @@ class HalGPIO {
   // Returns true if verification succeeded, false if device should return to sleep.
   // Should only be called when wakeup reason is PowerButton.
   bool verifyPowerButtonWakeup(unsigned long minimumHoldMs);
+
+  // Hardware keyboard. While text entry is on, its keys stop acting as buttons and
+  // each press is queued for popTypedKey() instead.
+  struct TypedKey {
+    enum class Special : uint8_t { None, Enter, Backspace, Escape };
+    char ch = 0;  // printable ASCII, 0 for a special key
+    Special special = Special::None;
+  };
+  bool hasKeyboard() const;
+  void setTextEntry(bool on);
+  bool popTypedKey(TypedKey& out);
+
+  // The full-screen text to show when this firmware was built for another hardware
+  // revision of the board (T-Deck Pro), else nullptr.
+  const char* boardMismatchText() const;
 
   // Check if USB is connected
   bool isUsbConnected() const;

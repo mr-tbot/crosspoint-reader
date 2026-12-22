@@ -460,8 +460,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   }
   uint16_t getPowerButtonDuration() const {
     if (shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP) return 10;
+#if FREEINK_DEVICE_MURPHY
+    // Murphy M3: the power key is also OK, the board's main select key, and a
+    // shorter hold (released) is Back (see HalGPIO), so sleep takes 1.5 s.
+    return 1500;
+#else
     // EEGO A4: the hold must last 400 ms longer.
     return PowerButtonInput::LONG_PRESS_MS + (BoardConfig::isEegoA4() ? 400 : 0);
+#endif
   }
   int getReaderFontId() const;
   // The reader font nearest pointSize (an SD family has one size).
