@@ -178,7 +178,7 @@ void XtcReaderActivity::renderPage() {
 
   const uint16_t maxSrcY = pageHeight;
 
-  if (bitDepth == 2) {
+  if (bitDepth == 2 && renderer.grayscaleCapabilities().supported()) {
     const size_t planeSize = static_cast<size_t>(pageWidth) * ((static_cast<size_t>(pageHeight) + 7) / 8);
     const uint8_t* plane1 = pageBuffer;
     const uint8_t* plane2 = pageBuffer + planeSize;
@@ -259,6 +259,16 @@ void XtcReaderActivity::renderPage() {
     LOG_DBG("XTR", "Rendered page %lu/%lu (2-bit grayscale)", currentPage + 1, xtc->getPageCount());
     markPageRendered();
     return;
+  } else if (bitDepth == 2) {
+    // Black-and-white panel: no gray passes; dark gray and black print black.
+    const size_t colBytes = (pageHeight + 7) / 8;
+    const uint8_t* plane1 = pageBuffer;  // high bit of each pixel value
+    for (uint16_t x = 0; x < pageWidth; x++) {
+      const uint8_t* column = plane1 + (pageWidth - 1 - x) * colBytes;
+      for (uint16_t y = 0; y < pageHeight; y++) {
+        if ((column[y / 8] >> (7 - y % 8)) & 1) renderer.drawPixel(x, y, true);
+      }
+    }
   } else {
     const size_t srcRowBytes = (pageWidth + 7) / 8;
 

@@ -44,7 +44,9 @@ class TextSettingsActivity final : public UiTabListActivity {
     FocusReading,
     Hyphenation,
     EmbeddedStyle,
+#if !CROSSPOINT_SMALL_PANEL  // both small panels are black and white: no anti-aliasing pass
     AntiAliasing,
+#endif
 #if CROSSPOINT_VECTOR_FONTS
     PublisherFonts,  // option popup, not a checkbox
 #endif

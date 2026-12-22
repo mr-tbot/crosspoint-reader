@@ -30,7 +30,10 @@ constexpr StrId LAYOUT_ROW_NAME_IDS[] = {
     StrId::STR_LINE_SPACING,          StrId::STR_WORD_SPACING,   StrId::STR_CHARACTER_SPACING, StrId::STR_EXTRA_SPACING,
     StrId::STR_PARAGRAPH_INDENTATION, StrId::STR_PARA_ALIGNMENT, StrId::STR_SCREEN_MARGIN};
 constexpr StrId STYLE_ROW_NAME_IDS[] = {StrId::STR_FOCUS_READING, StrId::STR_HYPHENATION_NO_PREVIEW,
-                                        StrId::STR_EMBEDDED_STYLE_NO_PREVIEW, StrId::STR_TEXT_AA_NO_PREVIEW,
+                                        StrId::STR_EMBEDDED_STYLE_NO_PREVIEW,
+#if !CROSSPOINT_SMALL_PANEL
+                                        StrId::STR_TEXT_AA_NO_PREVIEW,
+#endif
 #if CROSSPOINT_VECTOR_FONTS
                                         StrId::STR_PUBLISHER_FONTS
 #endif
@@ -506,9 +509,11 @@ void TextSettingsActivity::confirmStyleRow(int row) {
     case StyleRow::EmbeddedStyle:
       SETTINGS.embeddedStyle = !SETTINGS.embeddedStyle;
       break;
+#if !CROSSPOINT_SMALL_PANEL
     case StyleRow::AntiAliasing:
       SETTINGS.textAntiAliasing = !SETTINGS.textAntiAliasing;
       break;
+#endif
 #if CROSSPOINT_VECTOR_FONTS
     case StyleRow::PublisherFonts:
       optionPopup_.show(StrId::STR_PUBLISHER_FONTS, PUBLISHER_FONTS_IDS,
@@ -535,8 +540,10 @@ bool TextSettingsActivity::styleRowChecked(int row) const {
       return SETTINGS.hyphenationEnabled;
     case StyleRow::EmbeddedStyle:
       return SETTINGS.embeddedStyle;
+#if !CROSSPOINT_SMALL_PANEL
     case StyleRow::AntiAliasing:
       return SETTINGS.textAntiAliasing;
+#endif
 
     default:
       return false;
