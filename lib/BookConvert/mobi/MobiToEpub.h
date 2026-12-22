@@ -18,10 +18,11 @@ class MobiToEpub {
  public:
   // Bump whenever the emitted EPUB changes. Synced reading positions are XPaths into
   // this EPUB, so they map exactly only between devices that run the same version.
-  static constexpr uint32_t VERSION = 5;
+  static constexpr uint32_t VERSION = 6;
 
-  // Writes the EPUB to epubPath. bookId is written as the package identifier.
-  // On failure epubPath may hold a partial file; the caller removes it.
+  // Writes the EPUB to epubPath. bookId is written as the package identifier, and
+  // chapters receives the number of spine items. On failure epubPath may hold a
+  // partial file; the caller removes it.
   static ConvertResult convert(const std::string& mobiPath, const std::string& epubPath, uint32_t bookId,
-                               const ConvertProgress& progress);
+                               const ConvertProgress& progress, uint32_t& chapters);
 };

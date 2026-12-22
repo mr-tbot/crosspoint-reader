@@ -3,9 +3,9 @@
 #include <Logging.h>
 #include <Memory.h>
 
+#include <algorithm>
 #include <cstring>
 
-#include "PdfDoc.h"
 #include "PdfLexer.h"
 #include "PdfUtil.h"
 
@@ -13,7 +13,15 @@ using Kind = PdfObj::Kind;
 
 namespace {
 
+// Show-string codes are at most two bytes, so a CMap can never map more codes than this.
 constexpr size_t MAX_CMAP_ENTRIES = 65536;
+// mapCode() uses at most this many UTF-16 units of a destination (a ligature or a
+// surrogate pair needs 2 or 3).
+constexpr size_t MAX_DST_UNITS = 8;
+// Destination units for the whole map: real CMaps average 1 to 2 per entry.
+constexpr size_t MAX_DST_POOL_UNITS = 2 * MAX_CMAP_ENTRIES;
+// Decoded ToUnicode stream; a full two-byte bfchar map is under 1 MB.
+constexpr size_t MAX_TOUNICODE_BYTES = 1u << 20;
 
 // cp1252 0x80-0x9F -> Unicode (0 = undefined -> U+FFFD at use).
 constexpr uint16_t CP1252_HIGH[32] = {8364, 0,    8218, 402,  8222, 8230, 8224, 8225, 710,  8240, 352,
@@ -268,7 +276,7 @@ uint32_t codeOf(const std::string& bytes) {
 
 // ---------------------------------------------------------------------------
 
-void PdfFont::build(PdfDoc& doc, const PdfObj& fontDict) {
+bool PdfFont::build(PdfDoc& doc, const PdfObj& fontDict) {
   const PdfObj* st = fontDict.find("Subtype");
   isCID = st && st->isName("Type0");
   codeBytes = isCID ? 2 : 1;
@@ -309,39 +317,72 @@ void PdfFont::build(PdfDoc& doc, const PdfObj& fontDict) {
   const PdfObj* tu = doc.resolve(fontDict.find("ToUnicode"), tuStore);
   if (tu && tu->kind == Kind::Stream) {
     ByteBuf data;
-    if (doc.getStreamData(*tu, data, 1u << 20)) {
+    if (doc.getStreamData(*tu, data, MAX_TOUNICODE_BYTES)) {
       parseToUnicode(data.data(), data.size());
-      hasToUnicode = !cmap.empty();
+      sortMap();
+      hasToUnicode = cmapCount > 0;
     }
   }
   if (isCID && !hasToUnicode) {
     LOG_DBG("PDF", "Type0 font without usable ToUnicode: text will be lost");
   }
+  return !outOfMemory;
 }
 
-void PdfFont::addEntry(uint32_t lo, uint32_t hi, const std::string& dstBytes) {
-  if (cmap.size() >= MAX_CMAP_ENTRIES || hi < lo) return;
-  MapEntry e;
+bool PdfFont::addEntry(uint32_t lo, uint32_t hi, const std::string& dstBytes) {
+  if (outOfMemory || cmapCount >= MAX_CMAP_ENTRIES) return false;
+  if (hi < lo || lo > 0xFFFF) return true;
+  if (hi > 0xFFFF) hi = 0xFFFF;
+  const size_t units = std::min(dstBytes.size() >= 2 ? dstBytes.size() / 2 : dstBytes.size(), MAX_DST_UNITS);
+  if (units == 0 || dstPool.size() / 2 + units > MAX_DST_POOL_UNITS) return true;
+  if (cmapCount == cmapCap) {
+    const size_t newCap = cmapCap ? std::min(cmapCap * 2, MAX_CMAP_ENTRIES) : 64;
+    auto grown = makeUniqueNoThrow<MapEntry[]>(newCap);
+    if (!grown) {
+      LOG_ERR("PDF", "OOM: CMap of %u entries", (unsigned)newCap);
+      outOfMemory = true;
+      return false;
+    }
+    std::copy(cmap.get(), cmap.get() + cmapCount, grown.get());
+    cmap = std::move(grown);
+    cmapCap = newCap;
+  }
+  MapEntry& e = cmap[cmapCount];
   e.lo = lo;
   e.hi = hi;
-  e.dstOfs = (uint32_t)dstPool.size();
-  if (dstBytes.size() >= 2) {
-    for (size_t i = 0; i + 1 < dstBytes.size(); i += 2) {
-      dstPool.push_back((uint16_t)(((uint8_t)dstBytes[i] << 8) | (uint8_t)dstBytes[i + 1]));
-    }
-  } else if (dstBytes.size() == 1) {
-    dstPool.push_back((uint8_t)dstBytes[0]);
+  e.dstOfs = (uint32_t)(dstPool.size() / 2);
+  e.dstLen = (uint16_t)units;
+  if (dstBytes.size() == 1) {
+    const uint8_t unit[2] = {0, (uint8_t)dstBytes[0]};
+    if (!dstPool.append(unit, 2)) outOfMemory = true;
+  } else if (!dstPool.append((const uint8_t*)dstBytes.data(), units * 2)) {
+    outOfMemory = true;
   }
-  e.dstLen = (uint16_t)(dstPool.size() - e.dstOfs);
-  if (e.dstLen == 0) return;
-  cmap.push_back(e);
+  if (outOfMemory) return false;
+  cmapCount++;
+  return true;
+}
+
+// Sorts the map for binary search. Where ranges overlap, the one starting lower wins, and
+// of two starting at the same code the one defined first; the rest is dropped.
+void PdfFont::sortMap() {
+  if (cmapCount == 0) return;
+  MapEntry* m = cmap.get();
+  // dstOfs grows with every entry added, so it orders entries by definition.
+  std::sort(m, m + cmapCount,
+            [](const MapEntry& a, const MapEntry& b) { return a.lo != b.lo ? a.lo < b.lo : a.dstOfs < b.dstOfs; });
+  size_t kept = 1;
+  for (size_t i = 1; i < cmapCount; i++) {
+    if (m[i].lo > m[kept - 1].hi) m[kept++] = m[i];
+  }
+  cmapCount = kept;
 }
 
 void PdfFont::parseToUnicode(const uint8_t* d, size_t len) {
   PdfLexer lx(d, len);
   bool sawCodeSpace = false;
 
-  while (!lx.atEnd() && cmap.size() < MAX_CMAP_ENTRIES) {
+  while (!lx.atEnd() && cmapCount < MAX_CMAP_ENTRIES && !outOfMemory) {
     lx.skipWs();
     if (lx.atEnd()) break;
     const size_t before = lx.pos();
@@ -349,7 +390,10 @@ void PdfFont::parseToUnicode(const uint8_t* d, size_t len) {
     if (c == '/' || c == '(' || c == '<' || c == '[' || c == '+' || c == '-' || c == '.' || (c >= '0' && c <= '9')) {
       PdfObj o;
       if (lx.parseObject(o)) continue;  // counts/dicts before begin* ops: discard
-      lx.setPos(before + 1);            // resync
+      // Resume where the failed parse stopped, so an unterminated string is scanned once
+      // rather than once per byte; at the end of the data the map is done.
+      if (lx.ranOffEnd()) break;
+      lx.setPos(lx.pos() > before ? lx.pos() : before + 1);
       continue;
     }
     char op[24];
@@ -404,23 +448,23 @@ void PdfFont::parseToUnicode(const uint8_t* d, size_t len) {
 }
 
 bool PdfFont::mapCode(uint32_t code, std::string& out) const {
-  // ponytail: linear scan; sort + binary search if CMap-heavy PDFs are slow
-  for (const auto& e : cmap) {
-    if (code < e.lo || code > e.hi) continue;
-    uint16_t units[8];
-    size_t k = e.dstLen > 8 ? 8 : e.dstLen;
-    for (size_t i = 0; i < k; i++) units[i] = dstPool[e.dstOfs + i];
-    units[k - 1] = (uint16_t)(units[k - 1] + (code - e.lo));
-    pdfUtf16ToUtf8(units, k, out);
-    return true;
-  }
-  return false;
+  const MapEntry* begin = cmap.get();
+  const MapEntry* e =
+      std::upper_bound(begin, begin + cmapCount, code, [](uint32_t c, const MapEntry& m) { return c < m.lo; });
+  if (e == begin || code > (--e)->hi) return false;
+  uint16_t units[MAX_DST_UNITS];
+  const size_t k = e->dstLen;
+  const uint8_t* src = dstPool.data() + (size_t)e->dstOfs * 2;
+  for (size_t i = 0; i < k; i++) units[i] = (uint16_t)((src[2 * i] << 8) | src[2 * i + 1]);
+  units[k - 1] = (uint16_t)(units[k - 1] + (code - e->lo));
+  pdfUtf16ToUtf8(units, k, out);
+  return true;
 }
 
-bool PdfFont::decode(const uint8_t* s, size_t len, std::string& out) const {
+bool PdfFont::decode(const uint8_t* s, size_t len, std::string& out, const size_t maxOut) const {
   if (isCID && !hasToUnicode) return false;
   const size_t step = codeBytes;
-  for (size_t i = 0; i + step <= len; i += step) {
+  for (size_t i = 0; i + step <= len && out.size() < maxOut; i += step) {
     const uint32_t code = step == 2 ? (((uint32_t)s[i] << 8) | s[i + 1]) : s[i];
     if (hasToUnicode && mapCode(code, out)) continue;
     if (isCID) {
@@ -446,20 +490,29 @@ const PdfFont* PdfFontCache::get(PdfDoc& doc, const PdfObj* fontRef) {
       if (f->objNum == num) return f.get();
     }
   }
+  if (fonts.size() >= MAX_FONTS || bytes >= MAX_BYTES) {
+    LOG_DBG("PDF", "font cache full (%u fonts, %u bytes): font refused", (unsigned)fonts.size(), (unsigned)bytes);
+    return nullptr;
+  }
   PdfObj store;
   const PdfObj* fd = doc.resolve(fontRef, store);
   if (!fd || !fd->isDict()) return nullptr;
   auto font = makeUniqueNoThrow<PdfFont>();
-  if (!font) {
+  if (!font || !font->build(doc, *fd)) {
     LOG_ERR("PDF", "OOM: font");
+    doc.noteOutOfMemory();
     return nullptr;
   }
   font->objNum = num;
-  font->build(doc, *fd);
+  bytes += font->heapBytes();
   fonts.push_back(std::move(font));
   return fonts.back().get();
 }
 
 void PdfFontCache::trim() {
-  if (fonts.size() > 32) fonts.clear();  // ponytail: wholesale flush between pages; LRU if it thrashes
+  // ponytail: wholesale flush between pages once half the budget is used; LRU if it thrashes
+  if (fonts.size() > MAX_FONTS / 2 || bytes >= MAX_BYTES / 2) {
+    fonts.clear();
+    bytes = 0;
+  }
 }

@@ -2,7 +2,8 @@
 
 // Minimal ZIP writer with stored entries only, for the converters' EPUBs.
 // begin() -> addEpubSkeleton() -> addFile()... -> finish(). Destroying it closes the
-// file; without finish() there is no central directory.
+// file; without finish() there is no central directory. A failed write is sticky: every
+// later call, finish() included, fails too, so a damaged archive is never completed.
 
 #include <cstddef>
 #include <cstdint>
@@ -37,4 +38,7 @@ class ZipWriter {
   std::unique_ptr<HalFile> out;
   std::vector<Entry> entries;
   uint32_t offset = 0;
+  // A short write moves the file position past `offset`; nothing written after it would be
+  // where the central directory says.
+  bool failed = false;
 };

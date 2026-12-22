@@ -26,6 +26,12 @@ constexpr size_t MAX_ATTR_VALUE = 512;
 // Deeper nesting is flattened: each open tag costs a stack entry and a closing tag.
 constexpr size_t MAX_OPEN_TAGS = 64;
 constexpr size_t PROGRESS_STEP_BYTES = 64 * 1024;
+// Distinct images stored per book (as PdfToEpub): each costs a ZIP entry, a manifest
+// line and a name, and records number up to 65535. Later images are left out.
+constexpr size_t MAX_IMAGES = 2000;
+// ImgInfo slot per recindex: 0 = not looked up yet, NO_IMAGE = missing or not a raster
+// record, otherwise index + 1 into images.
+constexpr uint16_t NO_IMAGE = 0xFFFF;
 
 // ---------------------------------------------------------------------------
 // Entities: named -> Unicode codepoint. Unknown names are emitted as literal
@@ -247,8 +253,14 @@ struct EpubBuilder {
   bool inHeading = false;
   int chapterCount = 0;
   bool failed = false;
+  ConvertResult failure = ConvertResult::WriteFailed;  // why, once failed is set
 
   explicit EpubBuilder(MobiParser& m) : mobi(m) {}
+
+  void fail(const ConvertResult why) {
+    if (!failed) failure = why;
+    failed = true;
+  }
 
   // recindex -> zip-local name. Extension resolved lazily from record bytes
   // (cached), so chapter references and manifest entries agree.
@@ -258,13 +270,35 @@ struct EpubBuilder {
     std::string media;
   };
   std::vector<ImgInfo> images;
+  std::unique_ptr<uint16_t[]> imageSlot;  // 65536 entries, allocated at the first image
 
   const ImgInfo* ensureImage(uint16_t recindex) {
-    for (const auto& im : images) {
-      if (im.recindex == recindex) return &im;
+    if (!imageSlot) {
+      imageSlot = makeUniqueNoThrow<uint16_t[]>(0x10000);
+      if (!imageSlot) {
+        LOG_ERR("MOBI", "OOM: image index");
+        fail(ConvertResult::NoMemory);
+        return nullptr;
+      }
     }
-    auto bytes = mobi.readImage(recindex);
-    if (bytes.empty()) return nullptr;
+    const uint16_t slot = imageSlot[recindex];
+    if (slot == NO_IMAGE) return nullptr;
+    if (slot) return &images[slot - 1u];
+    if (images.size() >= MAX_IMAGES) {
+      LOG_ERR("MOBI", "image cap of %u reached, image recindex %u dropped", (unsigned)MAX_IMAGES, recindex);
+      imageSlot[recindex] = NO_IMAGE;
+      return nullptr;
+    }
+    std::vector<uint8_t> bytes;
+    if (!mobi.readImage(recindex, bytes)) {
+      fail(ConvertResult::ReadFailed);
+      return nullptr;
+    }
+    if (bytes.empty()) {
+      LOG_ERR("MOBI", "image recindex %u unavailable (missing record or non-raster)", recindex);
+      imageSlot[recindex] = NO_IMAGE;
+      return nullptr;
+    }
     // JPEG, PNG and GIF are stored as they are; the reader decodes all three.
     const char* ext = "jpg";
     const char* media = "image/jpeg";
@@ -281,8 +315,12 @@ struct EpubBuilder {
     }
     char name[32];
     snprintf(name, sizeof(name), "images/img%05u.%s", recindex, ext);
-    if (!zip.addFile((std::string("OEBPS/") + name).c_str(), bytes.data(), bytes.size())) return nullptr;
+    if (!zip.addFile((std::string("OEBPS/") + name).c_str(), bytes.data(), bytes.size())) {
+      fail(ConvertResult::WriteFailed);
+      return nullptr;
+    }
     images.push_back({recindex, name, media});
+    imageSlot[recindex] = static_cast<uint16_t>(images.size());
     return &images.back();
   }
 
@@ -306,7 +344,8 @@ struct EpubBuilder {
   bool flushChapter() {
     if (chapterCount >= 9999) {
       // Never silently drop the tail and then cache it as a good conversion.
-      failed = true;
+      LOG_ERR("MOBI", "more than 9999 chapters");
+      fail(ConvertResult::Unsupported);
       return false;
     }
     closeAllTags();
@@ -314,7 +353,7 @@ struct EpubBuilder {
     char name[40];
     snprintf(name, sizeof(name), "OEBPS/chapter%04d.xhtml", chapterCount);
     if (!zip.addFile(name, (const uint8_t*)chapterBuf.data(), chapterBuf.size())) {
-      failed = true;
+      fail(ConvertResult::WriteFailed);
       return false;
     }
     chapterTitles.push_back(pendingHeadingText);
@@ -423,7 +462,7 @@ void emitAttrValue(std::string& out, const std::string& v) {
 }  // namespace
 
 ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string& epubPath, const uint32_t bookId,
-                                  const ConvertProgress& progress) {
+                                  const ConvertProgress& progress, uint32_t& chapters) {
   MobiParser mobi(mobiPath);
   if (!mobi.load()) {
     LOG_ERR("MOBI", "%s: %s", mobiPath.c_str(), mobi.errorString());
@@ -461,6 +500,7 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
   if (cancelled) return ConvertResult::Cancelled;
   if (got == 0) {
     LOG_ERR("MOBI", "%s", mobi.errorString());
+    if (mobi.error() == MobiParser::Error::ReadFailed) return ConvertResult::ReadFailed;
     return mobi.error() == MobiParser::Error::Oom ? ConvertResult::NoMemory : ConvertResult::Unsupported;
   }
 
@@ -485,6 +525,9 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
       if (!progress.report(30 + static_cast<int>(static_cast<uint64_t>(i) * 65 / len))) return ConvertResult::Cancelled;
       nextProgressAt = i + PROGRESS_STEP_BYTES;
     }
+    // Every output path passes here; one step (a tag, an entity, a closing run of open
+    // tags) adds far less than the slack, so the buffer never grows past its reservation.
+    if (b.chapterBuf.size() > CHAPTER_HARD_LIMIT + CHAPTER_SPLIT_SLACK) b.forceSplit();
     const char c = html[i];
     if (c == '<') {
       bool closing = false, selfClose = false;
@@ -527,9 +570,6 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
           }
           if (recindex && recindex <= 0xFFFF) {
             const auto* im = b.ensureImage((uint16_t)recindex);
-            if (!im) {
-              LOG_ERR("MOBI", "image recindex %lu unavailable (missing record or non-raster)", (unsigned long)recindex);
-            }
             if (im) {
               b.chapterBuf += "<img src=\"";
               b.chapterBuf += im->name;
@@ -649,11 +689,9 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
     }
 
     const uint8_t uc = (uint8_t)c;
-    // Past the hard limit, split at the next space; text without spaces (CJK) splits anywhere soon after.
-    if (b.chapterBuf.size() > CHAPTER_HARD_LIMIT &&
-        (isspace(uc) || b.chapterBuf.size() > CHAPTER_HARD_LIMIT + CHAPTER_SPLIT_SLACK)) {
-      b.forceSplit();
-    }
+    // Past the hard limit, split at the next space; text without spaces (CJK) splits at the
+    // top of the loop once the slack is used up.
+    if (b.chapterBuf.size() > CHAPTER_HARD_LIMIT && isspace(uc)) b.forceSplit();
 
     if (uc < 0x20 && uc != '\t' && uc != '\n' && uc != '\r') {
       // C0 controls are not allowed in XML 1.0; PalmDOC padding often leaves NULs.
@@ -676,11 +714,12 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
     i++;
   }
 
-  if (b.chapterHasContent() || b.chapterCount == 0) b.flushChapter();
+  if (!b.failed && (b.chapterHasContent() || b.chapterCount == 0)) b.flushChapter();
   if (b.failed) {
-    LOG_ERR("MOBI", "EPUB write failed (SD full or chapter limit)");
-    return ConvertResult::WriteFailed;
+    LOG_ERR("MOBI", "conversion failed with %d", static_cast<int>(b.failure));
+    return b.failure;
   }
+  raw.reset();  // the book text is all written; the package below needs the room
 
   // 3) Manifest + spine + TOC.
   std::string opf;
@@ -709,6 +748,7 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
   // and it was extracted.
   if (mobi.coverRecindex() > 0 && mobi.coverRecindex() <= 0xFFFF) {
     const auto* cover = b.ensureImage((uint16_t)mobi.coverRecindex());
+    if (b.failed) return b.failure;
     if (cover) {
       char meta[64];
       snprintf(meta, sizeof(meta), "<meta name=\"cover\" content=\"img%05u\"/>\n", (unsigned)cover->recindex);
@@ -770,5 +810,6 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
     return ConvertResult::WriteFailed;
   }
   LOG_INF("MOBI", "converted: %d chapters, %u images", b.chapterCount, (unsigned)b.images.size());
+  chapters = static_cast<uint32_t>(b.chapterCount);
   return ConvertResult::Ok;
 }

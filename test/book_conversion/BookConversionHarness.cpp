@@ -4,15 +4,61 @@
 #include <BookConvert.h>
 #include <HalStorage.h>
 #include <ZipFile.h>
+#include <malloc.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <new>
 #include <random>
 #include <string>
 #include <vector>
+
+// Device-like heap. With BOOKCONV_HEAP_BUDGET set, C++ allocations share that many bytes:
+// a nothrow allocation past it returns null, and a throwing one aborts, which is what an
+// unchecked allocation does on the device (-fno-exceptions). Peak use is reported.
+namespace {
+size_t heapLive = 0;
+size_t heapPeak = 0;
+size_t heapBudget() {
+  static const size_t budget =
+      std::getenv("BOOKCONV_HEAP_BUDGET") ? std::strtoull(std::getenv("BOOKCONV_HEAP_BUDGET"), nullptr, 10) : SIZE_MAX;
+  return budget;
+}
+void* heapAlloc(const size_t n, const bool nothrow) {
+  if (heapLive > heapBudget() || n > heapBudget() - heapLive) {
+    if (nothrow) return nullptr;
+    std::fprintf(stderr, "DEVICE-ABORT: unchecked allocation of %zu bytes with %zu live\n", n, heapLive);
+    std::abort();
+  }
+  void* p = std::malloc(n ? n : 1);
+  if (!p) {
+    if (nothrow) return nullptr;
+    std::abort();
+  }
+  heapLive += malloc_usable_size(p);
+  if (heapLive > heapPeak) heapPeak = heapLive;
+  return p;
+}
+void heapFree(void* p) {
+  if (!p) return;
+  heapLive -= malloc_usable_size(p);
+  std::free(p);
+}
+}  // namespace
+
+size_t bookConvHeapAvailable() { return heapLive > heapBudget() ? 0 : heapBudget() - heapLive; }
+
+void* operator new(size_t n) { return heapAlloc(n, false); }
+void* operator new[](size_t n) { return heapAlloc(n, false); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { return heapAlloc(n, true); }
+void* operator new[](size_t n, const std::nothrow_t&) noexcept { return heapAlloc(n, true); }
+void operator delete(void* p) noexcept { heapFree(p); }
+void operator delete[](void* p) noexcept { heapFree(p); }
+void operator delete(void* p, size_t) noexcept { heapFree(p); }
+void operator delete[](void* p, size_t) noexcept { heapFree(p); }
 
 namespace {
 
@@ -30,6 +76,8 @@ const char* resultName(const ConvertResult r) {
       return "Unsupported";
     case ConvertResult::WriteFailed:
       return "WriteFailed";
+    case ConvertResult::ReadFailed:
+      return "ReadFailed";
   }
   return "?";
 }
@@ -60,12 +108,37 @@ bool onProgress(void* ctx, const int percent) {
   return percent < log->cancelAt;
 }
 
-int convert(const std::string& src, const std::string& cacheDir, const std::string& epub, const int cancelAt) {
+// Options after the paths: cancel=PERCENT, diskfull=BYTES (the card fills up), failread=N and
+// failwrite=N (that one call fails), failopen=TEXT and failrename=TEXT (opening for write, or
+// renaming to, a path containing TEXT fails).
+int convert(const std::string& src, const std::string& cacheDir, const std::string& epub, const int argc, char** argv) {
   ProgressLog log;
-  log.cancelAt = cancelAt;
+  for (int i = 0; i < argc; i++) {
+    const std::string opt = argv[i];
+    const size_t eq = opt.find('=');
+    const std::string key = opt.substr(0, eq);
+    const std::string value = eq == std::string::npos ? "" : opt.substr(eq + 1);
+    if (key == "cancel") {
+      log.cancelAt = std::atoi(value.c_str());
+    } else if (key == "diskfull") {
+      HalFile::writeBudget = std::atoll(value.c_str());
+    } else if (key == "failread") {
+      HalFile::failReadAt = std::atoll(value.c_str());
+    } else if (key == "failwrite") {
+      HalFile::failWriteAt = std::atoll(value.c_str());
+    } else if (key == "failopen") {
+      Storage.failWritesContaining = value;
+    } else if (key == "failrename") {
+      Storage.failRenameContaining = value;
+    } else {
+      std::fprintf(stderr, "unknown option %s\n", opt.c_str());
+      return 64;
+    }
+  }
   const ConvertResult r = bookconvert::ensure(src, cacheDir, epub, ConvertProgress{&onProgress, &log});
-  std::printf("result=%s progress_calls=%d last=%d monotonic=%d\n", resultName(r), log.calls, log.last,
-              log.monotonic ? 1 : 0);
+  std::printf("result=%s progress_calls=%d last=%d monotonic=%d reads=%lld writes=%lld peak=%zu\n", resultName(r),
+              log.calls, log.last, log.monotonic ? 1 : 0, static_cast<long long>(HalFile::readCalls),
+              static_cast<long long>(HalFile::writeCalls), heapPeak);
   return 0;
 }
 
@@ -88,7 +161,7 @@ int fuzz(const char* srcPath, const std::string& workDir, const int iterations, 
   const auto original = readAll(srcPath);
   const std::string ext = std::strrchr(srcPath, '.');
   std::mt19937 rng(seed);
-  int counts[6] = {};
+  int counts[7] = {};
   int kept = 0;
   for (int it = 0; it < iterations; it++) {
     std::vector<uint8_t> bytes = original;
@@ -132,7 +205,7 @@ int fuzz(const char* srcPath, const std::string& workDir, const int iterations, 
     }
   }
   std::printf("fuzz-done");
-  for (int i = 0; i < 6; i++) std::printf(" %s=%d", resultName(static_cast<ConvertResult>(i)), counts[i]);
+  for (int i = 0; i < 7; i++) std::printf(" %s=%d", resultName(static_cast<ConvertResult>(i)), counts[i]);
   std::printf("\n");
   return 0;
 }
@@ -141,17 +214,12 @@ int fuzz(const char* srcPath, const std::string& workDir, const int iterations, 
 
 int main(int argc, char** argv) {
   const std::string cmd = argc > 1 ? argv[1] : "";
-  if (cmd == "convert" && argc == 5) return convert(argv[2], argv[3], argv[4], 101);
-  if (cmd == "cancel" && argc == 6) return convert(argv[2], argv[3], argv[4], std::atoi(argv[5]));
-  if (cmd == "diskfull" && argc == 6) {
-    HalFile::writeBudget = std::atoll(argv[5]);
-    return convert(argv[2], argv[3], argv[4], 101);
-  }
+  if (cmd == "convert" && argc >= 5) return convert(argv[2], argv[3], argv[4], argc - 5, argv + 5);
   if (cmd == "readzip" && argc == 4) return readZip(argv[2], argv[3]);
   if (cmd == "fuzz" && argc == 6) return fuzz(argv[2], argv[3], std::atoi(argv[4]), std::strtoul(argv[5], nullptr, 10));
   std::fprintf(stderr,
-               "usage: %s convert SRC CACHE EPUB | cancel SRC CACHE EPUB PERCENT | diskfull SRC CACHE EPUB BYTES |\n"
-               "       readzip EPUB ENTRY | fuzz SRC WORKDIR ITERATIONS SEED\n",
+               "usage: %s convert SRC CACHE EPUB [OPTION=VALUE...] | readzip EPUB ENTRY |\n"
+               "       fuzz SRC WORKDIR ITERATIONS SEED\n",
                argv[0]);
   return 64;
 }

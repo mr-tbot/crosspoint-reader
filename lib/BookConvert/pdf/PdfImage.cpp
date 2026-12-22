@@ -191,7 +191,8 @@ void resetSkipLog() { memset(skipLogged, 0, sizeof(skipLogged)); }
 
 bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
   out.jpeg.clear();
-  out.png.clear();
+  out.png.reset();
+  out.pngLen = 0;
   out.width = out.height = 0;
   if (img.kind != Kind::Stream) return false;
 
@@ -216,8 +217,8 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
       logOnce(Skip::ChainedDct, "/DCTDecode behind another filter not supported, skipped");
       return false;
     }
-    if (!doc.getRawStream(img, out.jpeg, (size_t)MAX_SAMPLE_BYTES)) {
-      LOG_ERR("PDF", "image: JPEG stream unreadable, skipped");
+    if (!doc.getRawStream(img, out.jpeg, MAX_JPEG_BYTES)) {
+      LOG_ERR("PDF", "image: JPEG stream unreadable or over %u bytes, skipped", (unsigned)MAX_JPEG_BYTES);
       return false;
     }
     if (out.jpeg.size() < 4 || out.jpeg.data()[0] != 0xFF || out.jpeg.data()[1] != 0xD8) {
@@ -272,6 +273,7 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
     palette = makeUniqueNoThrow<uint8_t[]>((size_t)PALETTE_ENTRIES * 3);
     if (!palette) {
       LOG_ERR("PDF", "OOM: image palette");
+      doc.noteOutOfMemory();
       return false;
     }
     PdfObj csStore;
@@ -298,7 +300,8 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
   }
 
   ByteBuf samples;
-  if (!doc.getStreamData(img, samples, (size_t)MAX_SAMPLE_BYTES)) {
+  // The hint (rows plus a PNG predictor tag each) lets the decoder allocate once.
+  if (!doc.getStreamData(img, samples, (size_t)MAX_SAMPLE_BYTES, (size_t)(srcRowBytes * h + h))) {
     LOG_ERR("PDF", "image: sample stream undecodable, skipped");
     return false;
   }
@@ -317,6 +320,7 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
     expanded = makeUniqueNoThrow<uint8_t[]>((size_t)outTotal);
     if (!expanded) {
       LOG_ERR("PDF", "OOM: %llu byte raster", (unsigned long long)outTotal);
+      doc.noteOutOfMemory();
       return false;
     }
     const uint32_t mask = (1u << bpc) - 1u;
@@ -335,6 +339,7 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
       }
     }
     raster = expanded.get();
+    samples = ByteBuf();  // not needed past here; the PNG needs the room
   }
 
   // /Decode [1 0 ...]: inverted intensity range. Very common on bilevel scans
@@ -348,15 +353,6 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
     }
   }
 
-  // png::encode builds its output in std::vectors, which abort() on OOM (no
-  // exceptions). Probe the worst case (raw scanlines + encoded copy) nothrow
-  // first so an oversized illustration is skipped instead.
-  const uint64_t needed = (outTotal + h) * 2 + 4096;  // <= ~16MB by the caps above
-  if (!makeUniqueNoThrow<uint8_t[]>((size_t)needed)) {
-    LOG_ERR("PDF", "image %dx%d too large to re-encode (%llu bytes), skipped", (int)wI, (int)hI,
-            (unsigned long long)needed);
-    return false;
-  }
   const png::Color color = lay.space == CS::Rgb    ? png::Color::Rgb8
                            : lay.space == CS::Gray ? png::Color::Gray8
                                                    : png::Color::Palette8;
@@ -365,9 +361,10 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
     pal.rgb = palette.get();
     pal.count = PALETTE_ENTRIES;
   }
-  if (!png::encode(raster, (uint32_t)w, (uint32_t)h, color, pal, out.png)) {
+  const png::Result encoded = png::encode(raster, (uint32_t)w, (uint32_t)h, color, pal, out.png, out.pngLen);
+  if (encoded != png::Result::Ok) {
     LOG_ERR("PDF", "image %dx%d PNG re-encode failed, skipped", (int)wI, (int)hI);
-    out.png.clear();
+    if (encoded == png::Result::NoMemory) doc.noteOutOfMemory();
     return false;
   }
   out.width = (uint32_t)w;

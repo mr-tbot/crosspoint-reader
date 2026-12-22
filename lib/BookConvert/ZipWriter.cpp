@@ -37,6 +37,7 @@ bool ZipWriter::begin(const char* path) {
   }
   offset = 0;
   entries.clear();
+  failed = false;
   return true;
 }
 
@@ -60,16 +61,20 @@ bool ZipWriter::writeLocalHeader(const char* name, uint32_t crc, uint32_t size) 
 }
 
 bool ZipWriter::addFile(const char* name, const uint8_t* data, size_t len) {
-  if (!out) return false;
+  if (!out || failed) return false;
   // 32-bit sizes and offsets: no ZIP64 (FAT32 caps files at 4 GB anyway).
   if (static_cast<uint64_t>(offset) + len + 30 + strlen(name) > UINT32_MAX) {
     LOG_ERR("ZIPW", "archive would exceed 4 GB: %s", name);
+    failed = true;
     return false;
   }
   const uint32_t crc = (uint32_t)mz_crc32(MZ_CRC32_INIT, data, len);
   const uint32_t headerOffset = offset;
-  if (!writeLocalHeader(name, crc, (uint32_t)len)) return false;
-  if (len && out->write(data, len) != len) return false;
+  if (!writeLocalHeader(name, crc, (uint32_t)len) || (len && out->write(data, len) != len)) {
+    LOG_ERR("ZIPW", "write failed: %s", name);
+    failed = true;
+    return false;
+  }
   offset += 30 + strlen(name) + (uint32_t)len;
   entries.push_back({std::string(name), crc, (uint32_t)len, headerOffset});
   return true;
@@ -87,7 +92,7 @@ bool ZipWriter::addEpubSkeleton() {
 }
 
 bool ZipWriter::finish() {
-  if (!out) return false;
+  if (!out || failed) return false;
   if (entries.size() > UINT16_MAX) {
     LOG_ERR("ZIPW", "too many entries for a ZIP without ZIP64: %u", (unsigned)entries.size());
     return false;

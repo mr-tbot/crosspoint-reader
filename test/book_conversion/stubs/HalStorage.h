@@ -36,11 +36,19 @@ class HalFile : public Print {
 
   int read(void* dst, size_t len) {
     if (!fp) return -1;
+    // Optional fault injection: read call number failReadAt fails as a card error would.
+    if (++readCalls == failReadAt) return -1;
     return static_cast<int>(std::fread(dst, 1, len, fp));
   }
   size_t write(uint8_t b) override { return write(&b, 1); }
   size_t write(const uint8_t* data, size_t len) override {
     if (!fp) return 0;
+    // Optional fault injection: write call number failWriteAt fails after writing half its
+    // bytes (SdFat moves the position for the sectors it wrote, then returns 0).
+    if (++writeCalls == failWriteAt) {
+      std::fwrite(data, 1, len / 2, fp);
+      return 0;
+    }
     // Optional fault injection: a card that fills up after writeBudget more bytes.
     if (writeBudget >= 0) {
       if (static_cast<int64_t>(len) > writeBudget) len = static_cast<size_t>(writeBudget);
@@ -49,6 +57,10 @@ class HalFile : public Print {
     return std::fwrite(data, 1, len, fp);
   }
   static inline int64_t writeBudget = -1;
+  static inline int64_t readCalls = 0;
+  static inline int64_t writeCalls = 0;
+  static inline int64_t failReadAt = -1;
+  static inline int64_t failWriteAt = -1;
   size_t write(const void* data, size_t len) { return write(static_cast<const uint8_t*>(data), len); }
   bool seek(size_t pos) { return fp && std::fseek(fp, static_cast<long>(pos), SEEK_SET) == 0; }
   bool seekSet(size_t pos) { return seek(pos); }
@@ -118,12 +130,15 @@ class HalStorage {
     return !ec;
   }
   bool rename(const char* from, const char* to) {
+    // Optional fault injection: every rename to a path containing this text fails.
+    if (!failRenameContaining.empty() && std::string(to).find(failRenameContaining) != std::string::npos) return false;
     std::error_code ec;
     std::filesystem::rename(from, to, ec);
     return !ec;
   }
 
   std::string failWritesContaining;
+  std::string failRenameContaining;
 
  private:
   static bool openAs(const std::string& path, const char* mode, HalFile& file) {

@@ -19,6 +19,9 @@ namespace {
 
 constexpr uint32_t PAGES_PER_CHAPTER = 10;
 constexpr size_t CHAPTER_SPLIT_BYTES = 256 * 1024;
+// A chapter closes once it passes CHAPTER_SPLIT_BYTES, so it never outgrows this; the
+// buffer is reserved once instead of doubling.
+constexpr size_t CHAPTER_RESERVE = CHAPTER_SPLIT_BYTES + PdfText::MAX_PAGE_OUTPUT + 64 * 1024;
 constexpr size_t MAX_IMAGES = 2000;
 // Images that failed to decode are not decoded again; past this many failures none is.
 constexpr size_t MAX_FAILED_IMAGES = 64;
@@ -71,6 +74,7 @@ struct ImageEmitter {
   std::vector<Entry> entries;
   uint32_t onPage = 0;  // references appended since the caller last zeroed it
   bool truncated = false;
+  bool writeFailed = false;
   uint32_t failed[MAX_FAILED_IMAGES] = {};
   size_t failedCount = 0;
 
@@ -108,12 +112,13 @@ struct ImageEmitter {
 
     const uint16_t idx = (uint16_t)entries.size();
     const bool jpeg = dec.isJpeg();
-    const uint8_t* bytes = jpeg ? dec.jpeg.data() : dec.png.data();
-    const size_t len = jpeg ? dec.jpeg.size() : dec.png.size();
+    const uint8_t* bytes = jpeg ? dec.jpeg.data() : dec.png.get();
+    const size_t len = jpeg ? dec.jpeg.size() : dec.pngLen;
     char name[48];
     snprintf(name, sizeof(name), "OEBPS/images/img%04u.%s", (unsigned)idx, jpeg ? "jpg" : "png");
     if (!zip->addFile(name, bytes, len)) {
       LOG_ERR("PDF", "image %u: EPUB write failed", (unsigned)idx);
+      writeFailed = true;
       return;
     }
     LOG_INF("PDF", "image %u: %ux%u %s, %u bytes", (unsigned)idx, (unsigned)dec.width, (unsigned)dec.height,
@@ -134,9 +139,9 @@ struct ImageEmitter {
 }  // namespace
 
 ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& epubPath, const uint32_t bookId,
-                                 const ConvertProgress& progress) {
+                                 const ConvertProgress& progress, uint32_t& chapterCount) {
   PdfDoc doc;
-  const ConvertResult opened = doc.open(pdfPath);
+  const ConvertResult opened = doc.open(pdfPath, progress);
   if (opened != ConvertResult::Ok) return opened;
   const uint32_t pageCount = (uint32_t)doc.pages().size();
   LOG_INF("PDF", "converting %s (%u pages)", pdfPath.c_str(), (unsigned)pageCount);
@@ -158,6 +163,13 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
   chapters.reserve(pageCount / PAGES_PER_CHAPTER + 1);
   bool anyText = false;
   std::string chapterBuf;
+  // std::string aborts when it cannot grow: check the room first, with the margin every
+  // large buffer leaves (ByteBuf::KEEP_FREE).
+  if (!makeUniqueNoThrow<char[]>(CHAPTER_RESERVE + ByteBuf::KEEP_FREE)) {
+    LOG_ERR("PDF", "OOM: chapter buffer (%u bytes)", (unsigned)CHAPTER_RESERVE);
+    return ConvertResult::NoMemory;
+  }
+  chapterBuf.reserve(CHAPTER_RESERVE);
   ImageEmitter imgs;
   imgs.zip = zip.get();
   imgs.chapter = &chapterBuf;
@@ -166,9 +178,9 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
   const PdfText::ImageSink sink{&imgs, &ImageEmitter::trampoline};
   uint32_t chapterFirst = 0;
   for (uint32_t pg = 0; pg < pageCount; pg++) {
-    if (!progress.report(static_cast<int>(static_cast<uint64_t>(pg) * 95 / pageCount))) {
-      return ConvertResult::Cancelled;
-    }
+    const int percent = static_cast<int>(static_cast<uint64_t>(pg) * 95 / pageCount);
+    doc.setProgressPercent(percent);
+    if (!progress.report(percent)) return ConvertResult::Cancelled;
     if (pg == chapterFirst) {
       chapterBuf.clear();
       chapterBuf +=
@@ -178,6 +190,9 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
     bool pageAny = false;
     imgs.onPage = 0;
     PdfText::extractPage(doc, doc.pages()[pg], fonts, chapterBuf, &pageAny, &sink);
+    // A read error, a cancel or memory running out mid-page leaves the page incomplete.
+    if (doc.failure() != ConvertResult::Ok) return doc.failure();
+    if (imgs.writeFailed) return ConvertResult::WriteFailed;
     if (pageAny) anyText = true;
     if (!pageAny && imgs.onPage == 0) {  // truly empty page: leave a placeholder
       char marker[32];
@@ -198,6 +213,7 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
     chapterFirst = pg + 1;
   }
   std::string().swap(chapterBuf);  // release the chapter buffer before building the package
+  doc.setProgressPercent(95);
 
   // A document with no text but usable images is a scanned/comic PDF, and those
   // images are renderable — ship the image-only book. Only a document that
@@ -220,6 +236,7 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
       if (hasReadableChar(decoded)) author = decoded;
     }
   }
+  if (doc.failure() != ConvertResult::Ok) return doc.failure();
   // Manifest + spine.
   std::string opf;
   opf.reserve(4096);
@@ -295,5 +312,6 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
   }
   LOG_INF("PDF", "converted: %u pages -> %u chapters, %u images", (unsigned)pageCount, (unsigned)chapters.size(),
           (unsigned)imgs.entries.size());
+  chapterCount = static_cast<uint32_t>(chapters.size());
   return ConvertResult::Ok;
 }
