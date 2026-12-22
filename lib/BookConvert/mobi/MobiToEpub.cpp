@@ -1,7 +1,9 @@
 #include "MobiToEpub.h"
 
+#include <GrowArray.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <TextBuilder.h>
 #include <ZipWriter.h>
 
 #include <cctype>
@@ -26,6 +28,10 @@ constexpr size_t MAX_ATTR_VALUE = 512;
 // Deeper nesting is flattened: each open tag costs a stack entry and a closing tag.
 constexpr size_t MAX_OPEN_TAGS = 64;
 constexpr size_t PROGRESS_STEP_BYTES = 64 * 1024;
+// Image I/O between progress reports: a short chapter can reference hundreds of large image
+// records (a comic). Each lookup also counts IMAGE_LOOKUP_COST for the seek.
+constexpr size_t IMAGE_IO_PER_REPORT = 256 * 1024;
+constexpr size_t IMAGE_LOOKUP_COST = 4096;
 // Distinct images stored per book (as PdfToEpub): each costs a ZIP entry, a manifest
 // line and a name, and records number up to 65535. Later images are left out.
 constexpr size_t MAX_IMAGES = 2000;
@@ -247,20 +253,37 @@ struct EpubBuilder {
   ZipWriter zip;
   MobiParser& mobi;
   std::string chapterBuf;
-  std::vector<std::string> chapterTitles;
+  // First heading of each chapter, NUL-terminated one after another: thousands of chapters
+  // must not abort on OOM.
+  GrowArray<char> titleChars;
+  GrowArray<uint32_t> titleStarts;
   std::vector<std::string> openTags;  // emitted-tag stack for auto-close
   std::string pendingHeadingText;     // first heading text of current chapter
   bool inHeading = false;
   int chapterCount = 0;
   bool failed = false;
   ConvertResult failure = ConvertResult::WriteFailed;  // why, once failed is set
+  const ConvertProgress& progress;
+  int percent = 30;  // last percent reported
+  size_t imageIoSinceReport = 0;
 
-  explicit EpubBuilder(MobiParser& m) : mobi(m) {}
+  EpubBuilder(MobiParser& m, const ConvertProgress& p) : mobi(m), progress(p) {}
+
+  // Reports progress now: the caller's chance to cancel, yield and feed the watchdog.
+  bool report(const int pct) {
+    percent = pct;
+    imageIoSinceReport = 0;
+    if (progress.report(pct)) return true;
+    fail(ConvertResult::Cancelled);
+    return false;
+  }
 
   void fail(const ConvertResult why) {
     if (!failed) failure = why;
     failed = true;
   }
+  void failZip() { fail(zip.outOfMemory() ? ConvertResult::NoMemory : ConvertResult::WriteFailed); }
+  const char* chapterTitle(const size_t i) const { return titleChars.data() + titleStarts[i]; }
 
   // recindex -> zip-local name. Extension resolved lazily from record bytes
   // (cached), so chapter references and manifest entries agree.
@@ -294,6 +317,8 @@ struct EpubBuilder {
       fail(ConvertResult::ReadFailed);
       return nullptr;
     }
+    imageIoSinceReport += bytes.size() + IMAGE_LOOKUP_COST;
+    if (imageIoSinceReport >= IMAGE_IO_PER_REPORT && !report(percent)) return nullptr;
     if (bytes.empty()) {
       LOG_ERR("MOBI", "image recindex %u unavailable (missing record or non-raster)", recindex);
       imageSlot[recindex] = NO_IMAGE;
@@ -316,7 +341,7 @@ struct EpubBuilder {
     char name[32];
     snprintf(name, sizeof(name), "images/img%05u.%s", recindex, ext);
     if (!zip.addFile((std::string("OEBPS/") + name).c_str(), bytes.data(), bytes.size())) {
-      fail(ConvertResult::WriteFailed);
+      failZip();
       return nullptr;
     }
     images.push_back({recindex, name, media});
@@ -353,13 +378,19 @@ struct EpubBuilder {
     char name[40];
     snprintf(name, sizeof(name), "OEBPS/chapter%04d.xhtml", chapterCount);
     if (!zip.addFile(name, (const uint8_t*)chapterBuf.data(), chapterBuf.size())) {
-      fail(ConvertResult::WriteFailed);
+      failZip();
       return false;
     }
-    chapterTitles.push_back(pendingHeadingText);
+    const uint32_t start = static_cast<uint32_t>(titleChars.size());
+    if (!titleStarts.push(start) || !titleChars.append(pendingHeadingText.c_str(), pendingHeadingText.size() + 1)) {
+      LOG_ERR("MOBI", "OOM: chapter titles");
+      fail(ConvertResult::NoMemory);
+      return false;
+    }
     chapterCount++;
     openChapter();
-    return true;
+    // Short chapters can come by the hundred within one step of the text: each is a write.
+    return chapterCount % 16 != 0 || report(percent);
   }
 
   // Chapter has real content beyond the skeleton?
@@ -505,7 +536,7 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
   }
 
   // 2) Tidy + split + write EPUB.
-  EpubBuilder b(mobi);
+  EpubBuilder b(mobi, progress);
   b.chapterBuf.reserve(CHAPTER_HARD_LIMIT + CHAPTER_SPLIT_SLACK + 8192);
   if (!b.zip.begin(epubPath.c_str()) || !b.zip.addEpubSkeleton()) {
     LOG_ERR("MOBI", "cannot write EPUB: %s", epubPath.c_str());
@@ -522,7 +553,7 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
   size_t nextProgressAt = 0;
   while (i < len && !b.failed) {
     if (i >= nextProgressAt) {
-      if (!progress.report(30 + static_cast<int>(static_cast<uint64_t>(i) * 65 / len))) return ConvertResult::Cancelled;
+      if (!b.report(30 + static_cast<int>(static_cast<uint64_t>(i) * 65 / len))) return ConvertResult::Cancelled;
       nextProgressAt = i + PROGRESS_STEP_BYTES;
     }
     // Every output path passes here; one step (a tag, an entity, a closing run of open
@@ -720,94 +751,109 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
     return b.failure;
   }
   raw.reset();  // the book text is all written; the package below needs the room
+  std::string().swap(b.chapterBuf);
 
-  // 3) Manifest + spine + TOC.
-  std::string opf;
-  opf.reserve(4096);
-  opf +=
-      "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-      "<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"2.0\">\n"
-      "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">\n";
-  opf += "<dc:title>";
-  {
-    opf += metadataToXml(mobi.title(), mobi.isUtf8());
-  }
-  opf += "</dc:title>\n<dc:creator>";
-  {
-    opf += metadataToXml(mobi.author(), mobi.isUtf8());
-  }
-  opf += "</dc:creator>\n<dc:language>en</dc:language>\n<dc:identifier id=\"bookid\">mobi-";
-  {
-    // Derived from the source bytes, not its path, so every device produces the same EPUB.
-    char hex[12];
-    snprintf(hex, sizeof(hex), "%08x", (unsigned)bookId);
-    opf += hex;
-  }
-  opf += "</dc:identifier>\n";
+  // 3) Manifest + spine + TOC. Built in buffers of exactly their size (TextBuilder.h): with
+  // thousands of chapters each can pass a megabyte.
   // Cover metadata (EXTH 201): reference the cover image if the book has one
   // and it was extracted.
+  const EpubBuilder::ImgInfo* cover = nullptr;
   if (mobi.coverRecindex() > 0 && mobi.coverRecindex() <= 0xFFFF) {
-    const auto* cover = b.ensureImage((uint16_t)mobi.coverRecindex());
+    cover = b.ensureImage((uint16_t)mobi.coverRecindex());
     if (b.failed) return b.failure;
-    if (cover) {
-      char meta[64];
-      snprintf(meta, sizeof(meta), "<meta name=\"cover\" content=\"img%05u\"/>\n", (unsigned)cover->recindex);
-      opf += meta;
-    }
   }
-  opf += "</metadata>\n<manifest>\n";
-  opf += "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n";
-  for (int c2 = 0; c2 < b.chapterCount; c2++) {
+  const std::string titleXml = metadataToXml(mobi.title(), mobi.isUtf8());
+  const std::string authorXml = metadataToXml(mobi.author(), mobi.isUtf8());
+  const auto buildOpf = [&](TextSink& opf) {
     char line[128];
-    snprintf(line, sizeof(line),
-             "<item id=\"ch%04d\" href=\"chapter%04d.xhtml\" media-type=\"application/xhtml+xml\"/>\n", c2, c2);
-    opf += line;
+    opf.add(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+        "<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"bookid\" version=\"2.0\">\n"
+        "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">\n");
+    opf.add("<dc:title>");
+    opf.add(titleXml);
+    opf.add("</dc:title>\n<dc:creator>");
+    opf.add(authorXml);
+    // Derived from the source bytes, not its path, so every device produces the same EPUB.
+    snprintf(line, sizeof(line), "</dc:creator>\n<dc:language>en</dc:language>\n<dc:identifier id=\"bookid\">mobi-%08x",
+             (unsigned)bookId);
+    opf.add(line);
+    opf.add("</dc:identifier>\n");
+    if (cover) {
+      snprintf(line, sizeof(line), "<meta name=\"cover\" content=\"img%05u\"/>\n", (unsigned)cover->recindex);
+      opf.add(line);
+    }
+    opf.add("</metadata>\n<manifest>\n");
+    opf.add("<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n");
+    for (int c2 = 0; c2 < b.chapterCount; c2++) {
+      snprintf(line, sizeof(line),
+               "<item id=\"ch%04d\" href=\"chapter%04d.xhtml\" media-type=\"application/xhtml+xml\"/>\n", c2, c2);
+      opf.add(line);
+    }
+    for (const auto& im : b.images) {
+      snprintf(line, sizeof(line), "<item id=\"img%05u\" href=\"", im.recindex);
+      opf.add(line);
+      opf.add(im.name);
+      opf.add("\" media-type=\"");
+      opf.add(im.media);
+      opf.add("\"/>\n");
+    }
+    opf.add("</manifest>\n<spine toc=\"ncx\">\n");
+    for (int c2 = 0; c2 < b.chapterCount; c2++) {
+      snprintf(line, sizeof(line), "<itemref idref=\"ch%04d\"/>\n", c2);
+      opf.add(line);
+    }
+    opf.add("</spine>\n</package>\n");
+  };
+  size_t opfLen = 0;
+  auto opf = buildText(buildOpf, opfLen);
+  if (!opf) {
+    LOG_ERR("MOBI", "OOM: content.opf (%u bytes)", (unsigned)opfLen);
+    return ConvertResult::NoMemory;
   }
-  for (const auto& im : b.images) {
-    opf += "<item id=\"img";
-    char n[16];
-    snprintf(n, sizeof(n), "%05u", im.recindex);
-    opf += n;
-    opf += "\" href=\"" + im.name + "\" media-type=\"" + im.media + "\"/>\n";
-  }
-  opf += "</manifest>\n<spine toc=\"ncx\">\n";
-  for (int c2 = 0; c2 < b.chapterCount; c2++) {
-    char line[64];
-    snprintf(line, sizeof(line), "<itemref idref=\"ch%04d\"/>\n", c2);
-    opf += line;
-  }
-  opf += "</spine>\n</package>\n";
-  if (!b.zip.addFile("OEBPS/content.opf", (const uint8_t*)opf.data(), opf.size())) {
+  if (!b.zip.addFile("OEBPS/content.opf", (const uint8_t*)opf.get(), opfLen)) {
     LOG_ERR("MOBI", "EPUB write failed: content.opf");
-    return ConvertResult::WriteFailed;
+    b.failZip();
+    return b.failure;
   }
+  opf.reset();
   if (!progress.report(97)) return ConvertResult::Cancelled;
 
-  std::string ncx;
-  ncx.reserve(2048);
-  ncx +=
-      "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-      "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n<head/>\n<docTitle><text>";
-  ncx += metadataToXml(mobi.title(), mobi.isUtf8());
-  ncx += "</text></docTitle>\n<navMap>\n";
-  for (int c2 = 0; c2 < b.chapterCount; c2++) {
-    char line[96];
-    snprintf(line, sizeof(line), "<navPoint id=\"n%04d\" playOrder=\"%d\"><navLabel><text>", c2, c2 + 1);
-    ncx += line;
-    const std::string& label = b.chapterTitles[(size_t)c2];
-    if (label.empty()) {
-      snprintf(line, sizeof(line), "%d", c2 + 1);  // no words, so no language
-      ncx += line;
-    } else {
-      for (char ch : label) appendTextChar(ncx, (uint8_t)ch);
+  const auto buildNcx = [&](TextSink& ncx) {
+    ncx.add(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+        "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n<head/>\n<docTitle><text>");
+    ncx.add(titleXml);
+    ncx.add("</text></docTitle>\n<navMap>\n");
+    std::string escaped;  // one label: at most 64 bytes, five each once escaped
+    for (int c2 = 0; c2 < b.chapterCount; c2++) {
+      char line[96];
+      snprintf(line, sizeof(line), "<navPoint id=\"n%04d\" playOrder=\"%d\"><navLabel><text>", c2, c2 + 1);
+      ncx.add(line);
+      const char* label = b.chapterTitle((size_t)c2);
+      if (!*label) {
+        snprintf(line, sizeof(line), "%d", c2 + 1);  // no words, so no language
+        ncx.add(line);
+      } else {
+        escaped.clear();
+        for (const char* ch = label; *ch; ch++) appendTextChar(escaped, (uint8_t)*ch);
+        ncx.add(escaped);
+      }
+      snprintf(line, sizeof(line), "</text></navLabel><content src=\"chapter%04d.xhtml\"/></navPoint>\n", c2);
+      ncx.add(line);
     }
-    snprintf(line, sizeof(line), "</text></navLabel><content src=\"chapter%04d.xhtml\"/></navPoint>\n", c2);
-    ncx += line;
+    ncx.add("</navMap>\n</ncx>\n");
+  };
+  size_t ncxLen = 0;
+  auto ncx = buildText(buildNcx, ncxLen);
+  if (!ncx) {
+    LOG_ERR("MOBI", "OOM: toc.ncx (%u bytes)", (unsigned)ncxLen);
+    return ConvertResult::NoMemory;
   }
-  ncx += "</navMap>\n</ncx>\n";
-  if (!b.zip.addFile("OEBPS/toc.ncx", (const uint8_t*)ncx.data(), ncx.size()) || !b.zip.finish()) {
+  if (!b.zip.addFile("OEBPS/toc.ncx", (const uint8_t*)ncx.get(), ncxLen) || !b.zip.finish()) {
     LOG_ERR("MOBI", "EPUB write failed: toc.ncx or central directory");
-    return ConvertResult::WriteFailed;
+    b.failZip();
+    return b.failure;
   }
   LOG_INF("MOBI", "converted: %d chapters, %u images", b.chapterCount, (unsigned)b.images.size());
   chapters = static_cast<uint32_t>(b.chapterCount);

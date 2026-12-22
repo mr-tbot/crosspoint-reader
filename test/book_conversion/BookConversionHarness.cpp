@@ -2,8 +2,10 @@
 // under AddressSanitizer. Every command exits 0 after a clean run, whatever the conversion
 // result; a crash or sanitizer report is the only non-zero exit.
 #include <BookConvert.h>
+#include <chrono>
 #include <HalStorage.h>
 #include <ZipFile.h>
+#include <ZipWriter.h>
 #include <malloc.h>
 
 #include <cstdio>
@@ -98,10 +100,21 @@ struct ProgressLog {
   int calls = 0;
   bool monotonic = true;
   int cancelAt = 101;  // percent at which to ask for cancellation
+  // Longest stretch without a report (start and end of the conversion included): what the
+  // watchdog and the Back key wait through on the device, scaled by its slower CPU and card.
+  std::chrono::steady_clock::time_point lastAt = std::chrono::steady_clock::now();
+  double maxGapMs = 0;
+  void mark() {
+    const auto now = std::chrono::steady_clock::now();
+    const double gap = std::chrono::duration<double, std::milli>(now - lastAt).count();
+    if (gap > maxGapMs) maxGapMs = gap;
+    lastAt = now;
+  }
 };
 
 bool onProgress(void* ctx, const int percent) {
   auto* log = static_cast<ProgressLog*>(ctx);
+  log->mark();
   if (percent < log->last || percent < 0 || percent > 100) log->monotonic = false;
   log->last = percent;
   log->calls++;
@@ -135,10 +148,14 @@ int convert(const std::string& src, const std::string& cacheDir, const std::stri
       return 64;
     }
   }
+  log.lastAt = std::chrono::steady_clock::now();
   const ConvertResult r = bookconvert::ensure(src, cacheDir, epub, ConvertProgress{&onProgress, &log});
-  std::printf("result=%s progress_calls=%d last=%d monotonic=%d reads=%lld writes=%lld peak=%zu\n", resultName(r),
-              log.calls, log.last, log.monotonic ? 1 : 0, static_cast<long long>(HalFile::readCalls),
-              static_cast<long long>(HalFile::writeCalls), heapPeak);
+  log.mark();
+  std::printf(
+      "result=%s progress_calls=%d last=%d monotonic=%d reads=%lld read_bytes=%lld writes=%lld peak=%zu "
+      "max_gap_ms=%.0f\n",
+      resultName(r), log.calls, log.last, log.monotonic ? 1 : 0, static_cast<long long>(HalFile::readCalls),
+      static_cast<long long>(HalFile::readBytes), static_cast<long long>(HalFile::writeCalls), heapPeak, log.maxGapMs);
   return 0;
 }
 
@@ -152,6 +169,29 @@ int readZip(const char* epub, const char* entry) {
   }
   std::fwrite(data, 1, size, stdout);
   free(data);
+  return 0;
+}
+
+// Writes six small entries with write call failAt failing. A failed write is sticky: no
+// later entry may be added and the archive must not be finished.
+int zipSticky(const char* path, const int failAt) {
+  HalFile::failWriteAt = failAt;
+  ZipWriter zip;
+  if (!zip.begin(path)) return 64;
+  const uint8_t data[4] = {1, 2, 3, 4};
+  bool failed = false;
+  int okAfterFailure = 0;
+  for (int i = 0; i < 6; i++) {
+    char name[16];
+    std::snprintf(name, sizeof(name), "f%d", i);
+    if (!zip.addFile(name, data, sizeof(data))) {
+      failed = true;
+    } else if (failed) {
+      okAfterFailure++;
+    }
+  }
+  const bool finished = zip.finish();
+  std::printf("failed=%d ok_after_failure=%d finished=%d\n", failed ? 1 : 0, okAfterFailure, finished ? 1 : 0);
   return 0;
 }
 
@@ -216,10 +256,11 @@ int main(int argc, char** argv) {
   const std::string cmd = argc > 1 ? argv[1] : "";
   if (cmd == "convert" && argc >= 5) return convert(argv[2], argv[3], argv[4], argc - 5, argv + 5);
   if (cmd == "readzip" && argc == 4) return readZip(argv[2], argv[3]);
+  if (cmd == "zipsticky" && argc == 4) return zipSticky(argv[2], std::atoi(argv[3]));
   if (cmd == "fuzz" && argc == 6) return fuzz(argv[2], argv[3], std::atoi(argv[4]), std::strtoul(argv[5], nullptr, 10));
   std::fprintf(stderr,
                "usage: %s convert SRC CACHE EPUB [OPTION=VALUE...] | readzip EPUB ENTRY |\n"
-               "       fuzz SRC WORKDIR ITERATIONS SEED\n",
+               "       zipsticky ZIP FAILING_WRITE | fuzz SRC WORKDIR ITERATIONS SEED\n",
                argv[0]);
   return 64;
 }

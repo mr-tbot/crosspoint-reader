@@ -36,8 +36,9 @@ bool ZipWriter::begin(const char* path) {
     return false;
   }
   offset = 0;
-  entries.clear();
+  entries = GrowArray<Entry>();
   failed = false;
+  oom = false;
   return true;
 }
 
@@ -62,6 +63,12 @@ bool ZipWriter::writeLocalHeader(const char* name, uint32_t crc, uint32_t size) 
 
 bool ZipWriter::addFile(const char* name, const uint8_t* data, size_t len) {
   if (!out || failed) return false;
+  Entry entry{};
+  if (strlen(name) >= sizeof(entry.name)) {
+    LOG_ERR("ZIPW", "entry name too long: %s", name);
+    failed = true;
+    return false;
+  }
   // 32-bit sizes and offsets: no ZIP64 (FAT32 caps files at 4 GB anyway).
   if (static_cast<uint64_t>(offset) + len + 30 + strlen(name) > UINT32_MAX) {
     LOG_ERR("ZIPW", "archive would exceed 4 GB: %s", name);
@@ -76,7 +83,16 @@ bool ZipWriter::addFile(const char* name, const uint8_t* data, size_t len) {
     return false;
   }
   offset += 30 + strlen(name) + (uint32_t)len;
-  entries.push_back({std::string(name), crc, (uint32_t)len, headerOffset});
+  strcpy(entry.name, name);
+  entry.crc = crc;
+  entry.size = (uint32_t)len;
+  entry.offset = headerOffset;
+  if (!entries.push(entry)) {
+    LOG_ERR("ZIPW", "OOM: entry %u", (unsigned)entries.size());
+    failed = true;
+    oom = true;
+    return false;
+  }
   return true;
 }
 
@@ -98,7 +114,9 @@ bool ZipWriter::finish() {
     return false;
   }
   const uint32_t cdStart = offset;
-  for (const auto& e : entries) {
+  for (size_t i = 0; i < entries.size(); i++) {
+    const Entry& e = entries[i];
+    const size_t nameLen = strlen(e.name);
     uint8_t h[46];
     le32(h + 0, 0x02014b50);
     le16(h + 4, 20);  // version made by
@@ -110,7 +128,7 @@ bool ZipWriter::finish() {
     le32(h + 16, e.crc);
     le32(h + 20, e.size);
     le32(h + 24, e.size);
-    le16(h + 28, (uint16_t)e.name.size());
+    le16(h + 28, (uint16_t)nameLen);
     le16(h + 30, 0);  // extra
     le16(h + 32, 0);  // comment
     le16(h + 34, 0);  // disk
@@ -118,8 +136,8 @@ bool ZipWriter::finish() {
     le32(h + 38, 0);  // external attrs
     le32(h + 42, e.offset);
     if (out->write(h, sizeof(h)) != sizeof(h)) return false;
-    if (out->write(e.name.c_str(), e.name.size()) != e.name.size()) return false;
-    offset += 46 + (uint32_t)e.name.size();
+    if (out->write(e.name, nameLen) != nameLen) return false;
+    offset += 46 + (uint32_t)nameLen;
   }
   uint8_t eocd[22];
   le32(eocd + 0, 0x06054b50);

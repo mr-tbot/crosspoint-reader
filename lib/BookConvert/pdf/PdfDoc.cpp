@@ -17,7 +17,9 @@ using Kind = PdfObj::Kind;
 
 bool ByteBuf::reserve(size_t want) {
   if (want <= cap) return true;
-  size_t newCap = cap ? cap : 4096;
+  // The first reservation is exact (callers reserve what they know they need); growth
+  // after that is geometric.
+  size_t newCap = cap ? cap : (want < 4096 ? 4096 : want);
   while (newCap < want) newCap += newCap / 2 + 4096;
   auto nd = newCap >= LARGE && HalMemory::getPsramHeap().largestBlockBytes < newCap + KEEP_FREE
                 ? nullptr
@@ -121,6 +123,7 @@ ConvertResult PdfDoc::open(const std::string& path, const ConvertProgress& progr
   if (fs < 64) return fail("not a PDF");
   if (fs > 64u * 1024 * 1024) return fail("PDF too large (max 64MB)");
   fsize = (uint32_t)fs;
+  objStmDecodeLeft = std::max(OBJSTM_DECODE_MIN, (size_t)fsize * OBJSTM_DECODE_PER_FILE_BYTE);
 
   {  // %PDF- header; tolerate junk in the first 1KB
     if (!window.setSize(1024)) return fail("out of memory", ConvertResult::NoMemory);
@@ -535,20 +538,40 @@ bool PdfDoc::loadFromObjStm(uint32_t stmNum, uint32_t wantNum, PdfObj& out, int 
     }
     slot->stmNum = 0;
     slot->data = ByteBuf();
-    ByteBuf decoded;
-    if (!getStreamData(stm, decoded, MAX_DECODED)) return false;
-    // Keep the cache within its budget: drop the other slots, oldest first.
-    for (;;) {
-      size_t held = decoded.capacity();
-      ObjStmSlot* oldest = nullptr;
-      for (auto& s : objStmCache) {
-        held += s.data.capacity();
-        if (s.data.capacity() && (!oldest || s.age < oldest->age)) oldest = &s;
-      }
-      if (held <= OBJSTM_CACHE_BYTES || !oldest) break;
-      oldest->stmNum = 0;
-      oldest->data = ByteBuf();
+    for (const uint32_t failed : failedObjStm) {
+      if (failed == stmNum) return false;
     }
+    if (objStmDecodeLeft == 0) return false;
+    // Drops the other slots, oldest first, until they hold at most `limit` bytes.
+    const auto evictTo = [this](const size_t limit) {
+      for (;;) {
+        size_t held = 0;
+        ObjStmSlot* oldest = nullptr;
+        for (auto& s : objStmCache) {
+          held += s.data.capacity();
+          if (s.data.capacity() && (!oldest || s.age < oldest->age)) oldest = &s;
+        }
+        if (held <= limit || !oldest) return;
+        oldest->stmNum = 0;
+        oldest->data = ByteBuf();
+      }
+    };
+    // A stream may decode to MAX_DECODED: half the budget is cleared for it first, so a
+    // large cached stream and a large new one are not both held while it grows.
+    evictTo(OBJSTM_CACHE_BYTES / 2);
+    ByteBuf decoded;
+    const size_t inflatedBefore = inflated;
+    const bool ok = getStreamData(stm, decoded, std::min(objStmDecodeLeft, MAX_DECODED));
+    // Charged with the work done, so a stream that fails late costs what it took.
+    const size_t spent = std::max(inflated - inflatedBefore, decoded.size());
+    objStmDecodeLeft -= std::min(objStmDecodeLeft, spent);
+    if (objStmDecodeLeft == 0) LOG_ERR("PDF", "object streams: decode budget used up");
+    if (!ok) {
+      failedObjStm[failedObjStmNext++ % 8] = stmNum;
+      return false;
+    }
+    // Keep the cache within its budget.
+    evictTo(decoded.capacity() < OBJSTM_CACHE_BYTES ? OBJSTM_CACHE_BYTES - decoded.capacity() : 0);
     slot->data = std::move(decoded);
     slot->stmNum = stmNum;
     slot->first = rf->num > 0 ? (uint32_t)rf->num : 0;
@@ -582,7 +605,7 @@ bool PdfDoc::loadFromObjStm(uint32_t stmNum, uint32_t wantNum, PdfObj& out, int 
 // ---------------------------------------------------------------------------
 // Stream decoding
 
-bool PdfDoc::getStreamData(const PdfObj& stream, ByteBuf& out, size_t maxOut, const size_t sizeHint) {
+bool PdfDoc::getStreamData(const PdfObj& stream, ByteBuf& out, size_t maxOut, const size_t sizeHint, const bool cut) {
   out.clear();
   if (stream.kind != Kind::Stream || stream.streamLen == 0 || failure() != ConvertResult::Ok) return false;
 
@@ -592,28 +615,12 @@ bool PdfDoc::getStreamData(const PdfObj& stream, ByteBuf& out, size_t maxOut, co
   if (!parmsRoot) parmsRoot = stream.find("DP");
   const PdfObj* parms = resolve(parmsRoot, parmStore);
 
-  ByteBuf raw;
-  // The raw bytes are read whole, so their size is capped before allocating. Unfiltered,
-  // they are the output; encoded, they rarely exceed the decoded size (Flate stores
-  // incompressible data with 0.1 % overhead), and a longer stream is not decoded.
-  const size_t rawMax = (!filt || filt->kind == Kind::Null) ? maxOut : maxOut + maxOut / 64 + 1024;
-  if (stream.streamLen > rawMax) {
-    LOG_ERR("PDF", "stream of %u encoded bytes over the %u byte cap", (unsigned)stream.streamLen, (unsigned)rawMax);
-    return false;
-  }
-  if (!raw.setSize(stream.streamLen)) return false;
-  if (readUpTo(stream.streamOfs, raw.data(), stream.streamLen) != stream.streamLen) return false;
-
-  if (!filt || filt->kind == Kind::Null) {
-    if (raw.size() > maxOut) return false;
-    out = std::move(raw);
-    return true;
-  }
-
   const PdfObj* filters[4];
   const PdfObj* parmList[4];
   int nf = 0;
-  if (filt->kind == Kind::Name) {
+  if (!filt || filt->kind == Kind::Null) {
+    nf = 0;
+  } else if (filt->kind == Kind::Name) {
     filters[0] = filt;
     parmList[0] = parms && parms->isDict() ? parms : nullptr;
     nf = 1;
@@ -633,22 +640,90 @@ bool PdfDoc::getStreamData(const PdfObj& stream, ByteBuf& out, size_t maxOut, co
   } else {
     return false;
   }
+  PdfObj firstStore;
+  const PdfObj* first = nf ? resolve(filters[0], firstStore) : nullptr;
+  if (nf && (!first || first->kind != Kind::Name)) return false;
 
-  ByteBuf cur = std::move(raw);
-  for (int i = 0; i < nf; i++) {
+  ByteBuf cur;
+  int fi = 0;
+  if (first && (first->str == "ASCIIHexDecode" || first->str == "AHx")) {
+    // Hex is twice the size of what it encodes: decoded while it is read, so the encoded
+    // stream is never held whole.
+    if (!readHexStream(stream, cur, nf == 1 ? maxOut : maxOut + maxOut / 64 + 1024, nf == 1 ? sizeHint : 0)) {
+      return false;
+    }
+    fi = 1;
+  } else {
+    // The raw bytes are read whole, so their size is capped before allocating. Unfiltered,
+    // they are the output; encoded, they rarely exceed the decoded size (Flate stores
+    // incompressible data with 0.1 % overhead), and a longer stream is not decoded.
+    const size_t rawMax = nf == 0 ? (cut ? SIZE_MAX : maxOut) : maxOut + maxOut / 64 + 1024;
+    if (stream.streamLen > rawMax) {
+      LOG_ERR("PDF", "stream of %u encoded bytes over the %u byte cap", (unsigned)stream.streamLen, (unsigned)rawMax);
+      return false;
+    }
+    const size_t want = nf == 0 && cut ? std::min<size_t>(stream.streamLen, maxOut) : stream.streamLen;
+    if (nf == 0 && sizeHint && !cur.reserve(std::min(sizeHint, 2 * maxOut) + 64)) return false;
+    if (!cur.setSize(want)) return false;
+    if (readUpTo(stream.streamOfs, cur.data(), want) != want) return false;
+  }
+
+  for (int i = fi; i < nf; i++) {
     PdfObj fStore, pStore;
-    const PdfObj* f = resolve(filters[i], fStore);
+    const PdfObj* f = i == 0 ? first : resolve(filters[i], fStore);
     const PdfObj* pm = resolve(parmList[i], pStore);
     if (!f || f->kind != Kind::Name) return false;
     ByteBuf next;
     // +64: decoding can only see the end of the data with room left in the buffer.
-    if (i == nf - 1 && sizeHint && !next.reserve((sizeHint < maxOut ? sizeHint : maxOut) + 64)) return false;
-    if (!applyFilter(f->str, pm && pm->isDict() ? pm : nullptr, cur, next, maxOut)) return false;
+    if (i == nf - 1 && sizeHint && !next.reserve(std::min(sizeHint, 2 * maxOut) + 64)) return false;
+    if (!applyFilter(f->str, pm && pm->isDict() ? pm : nullptr, cur, next, maxOut, cut)) return false;
     cur = std::move(next);
   }
   // Every filter stops near maxOut, but some only check between chunks.
-  if (cur.size() > maxOut) return false;
+  if (cur.size() > maxOut) {
+    if (!cut) return false;
+    LOG_ERR("PDF", "stream cut at %u decoded bytes", (unsigned)maxOut);
+    cur.truncate(maxOut);
+  }
   out = std::move(cur);
+  return true;
+}
+
+bool PdfDoc::readHexStream(const PdfObj& stream, ByteBuf& out, const size_t maxOut, const size_t sizeHint) {
+  constexpr size_t CHUNK = 4096;
+  auto chunk = makeUniqueNoThrow<uint8_t[]>(CHUNK);
+  if (!chunk) {
+    noteOutOfMemory();
+    return false;
+  }
+  const size_t guess = std::min<size_t>(stream.streamLen / 2 + 2, maxOut + 1);
+  if (!out.reserve(sizeHint ? std::min(sizeHint, 2 * maxOut) + 64 : guess)) return false;
+  int hi = -1;
+  for (size_t done = 0; done < stream.streamLen && out.size() <= maxOut;) {
+    const size_t want = std::min<size_t>(CHUNK, stream.streamLen - done);
+    if (readUpTo(stream.streamOfs + (uint32_t)done, chunk.get(), want) != want) return false;
+    done += want;
+    for (size_t i = 0; i < want; i++) {
+      const uint8_t c = chunk[i];
+      if (c == '>') {
+        done = stream.streamLen;
+        break;
+      }
+      const int v = hexVal(c);
+      if (v < 0) continue;
+      if (hi < 0) {
+        hi = v;
+        continue;
+      }
+      const uint8_t byte = (uint8_t)((hi << 4) | v);
+      if (!out.append(&byte, 1)) return false;
+      hi = -1;
+    }
+  }
+  if (hi >= 0) {
+    const uint8_t byte = (uint8_t)(hi << 4);
+    if (!out.append(&byte, 1)) return false;
+  }
   return true;
 }
 
@@ -663,9 +738,10 @@ bool PdfDoc::getRawStream(const PdfObj& stream, ByteBuf& out, size_t maxOut) {
   return true;
 }
 
-bool PdfDoc::applyFilter(const std::string& name, const PdfObj* parms, ByteBuf& in, ByteBuf& out, size_t maxOut) {
+bool PdfDoc::applyFilter(const std::string& name, const PdfObj* parms, ByteBuf& in, ByteBuf& out, size_t maxOut,
+                         const bool cut) {
   if (name == "FlateDecode" || name == "Fl") {
-    if (!inflateAll(in.data(), in.size(), out, maxOut)) return false;
+    if (!inflateAll(in.data(), in.size(), out, maxOut, cut)) return false;
     return applyPredictor(parms, out);
   }
   if (name == "ASCIIHexDecode" || name == "AHx") {
@@ -709,7 +785,7 @@ bool PdfDoc::applyFilter(const std::string& name, const PdfObj* parms, ByteBuf& 
         out.advance(k);
       }
     }
-    return out.size() <= maxOut;
+    return cut || out.size() <= maxOut;
   }
   // DCTDecode/JPXDecode are image codecs (PdfImage handles DCT by passing the
   // raw stream through), LZW and the rest are unsupported: no data.
@@ -717,7 +793,7 @@ bool PdfDoc::applyFilter(const std::string& name, const PdfObj* parms, ByteBuf& 
   return false;
 }
 
-bool PdfDoc::inflateAll(const uint8_t* src, size_t len, ByteBuf& out, size_t maxOut) {
+bool PdfDoc::inflateAll(const uint8_t* src, size_t len, ByteBuf& out, size_t maxOut, const bool cut) {
   // PDF FlateDecode is zlib-wrapped; a raw-deflate retry rescues the sloppy
   // generators that omit the header.
   for (int wrapped = 1; wrapped >= 0; wrapped--) {
@@ -736,6 +812,7 @@ bool PdfDoc::inflateAll(const uint8_t* src, size_t len, ByteBuf& out, size_t max
     bool errored = false;
     for (size_t it = 0; it < maxIter; it++) {
       if (out.size() > maxOut) {
+        if (cut) return true;  // the caller keeps the first maxOut bytes
         LOG_ERR("PDF", "stream exceeds %u bytes decoded", (unsigned)maxOut);
         return false;
       }
@@ -744,7 +821,13 @@ bool PdfDoc::inflateAll(const uint8_t* src, size_t len, ByteBuf& out, size_t max
       size_t produced = 0;
       const auto st = inf.readAtMost(out.data() + out.size(), room, &produced);
       out.advance(produced);
-      if (st == InflateStream::Status::Done) return !out.empty() && out.size() <= maxOut;
+      inflated += produced;
+      if (inflated - inflatedAtTick >= INFLATE_BYTES_PER_TICK) {
+        inflatedAtTick = inflated;
+        tick();
+        if (cancelled) return false;
+      }
+      if (st == InflateStream::Status::Done) return !out.empty();  // getStreamData checks the size
       if (st == InflateStream::Status::Error) {
         errored = true;
         break;

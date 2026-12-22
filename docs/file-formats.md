@@ -112,13 +112,24 @@ little-endian `uint32` fields):
 When the tag is missing or differs, the folder is cleared and the book is
 converted again. If only `converter` differs (a firmware with a new converter),
 `progress.bin` is kept: unchanged when the chapter count is the same, otherwise
-reduced to the chapter at the same relative place, page 0. If `size` or
-`fingerprint` differs (a different book at the same path, size and date), the
-position goes too. The EPUB is written as `converted.epub.tmp` and renamed only
-when complete. A conversion that is cancelled, hits a read or write error, or
-runs out of memory leaves no `converted.epub` and no tag, so the next open
-converts again; what is converted never depends on the free memory, only on the
-source file and the converter version.
+reduced to the chapter at the same relative place, page 0 (the end of the book
+stays the end). If `size` or `fingerprint` differs (a different book at the same
+path, size and date), the position goes too. A folder with `converted.epub` but
+no tag (the tag could not be written) keeps its position, without rescaling it.
+The EPUB is written as `converted.epub.tmp` and renamed only when complete. A
+conversion that is cancelled, hits a read or write error, or runs out of memory
+leaves no `converted.epub` and no tag, so the next open converts again; what is
+converted never depends on the free memory, only on the source file and the
+converter version.
+
+While a kept position waits for its new conversion it is also stored beside the
+folder, in `<folder>.progress`: a tag (identity of the source, chapter count of
+the EPUB the position was taken in) followed by the `progress.bin` bytes. The
+file is removed only once the new conversion has finished, so a conversion that
+is cancelled (Back, Home, a sleep press of Power), fails, or loses power while
+the folder is cleared is redone on the next open with the position still known.
+Clear cache removes these files too. A bare `progress.bin` copy there (from an
+earlier firmware) belongs to the folder's own book.
 
 ### Sync document id
 

@@ -32,9 +32,10 @@ struct Decoded {
   bool isJpeg() const { return !jpeg.empty(); }
 };
 
-// Size caps, the same on every device. Re-encoding holds the 8-bit raster and the PNG
-// at once, each up to MAX_SAMPLE_BYTES (6 MB). 3 MB covers a 150 dpi grayscale letter
-// or A4 page; the reader scales images down to the screen anyway.
+// Size caps, the same on every device. The PNG is encoded in place of the 8-bit raster,
+// so an image needs about MAX_SAMPLE_BYTES once (plus its encoded stream while it is
+// decoded). 3 MB covers a 150 dpi grayscale letter or A4 page; the reader scales images
+// down to the screen anyway.
 constexpr uint64_t MAX_PIXELS = 16u * 1024 * 1024;
 constexpr uint64_t MAX_SAMPLE_BYTES = 3u * 1024 * 1024;
 // A JPEG is copied into the EPUB as it is.

@@ -5,7 +5,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 
 namespace png {
 
@@ -19,10 +18,15 @@ struct Palette {
 
 enum class Result : uint8_t { Ok, BadInput, NoMemory };
 
-// Encodes `rows` (top-to-bottom, tightly packed, no filter bytes) into a PNG.
-// Gray8/Palette8: 1 byte per pixel. Rgb8: 3 bytes per pixel. The output is
-// allocated once at its exact size (nothrow): about the raw size plus 0.01 %.
-Result encode(const uint8_t* pixels, uint32_t width, uint32_t height, Color color, const Palette& palette,
-              std::unique_ptr<uint8_t[]>& out, size_t& outLen);
+// Bytes of the PNG encodeInPlace() writes for this image; 0 when it is too large or the
+// palette is unusable.
+size_t encodedSize(uint32_t width, uint32_t height, Color color, const Palette& palette);
+
+// Encodes the rows at the start of `buf` (top-to-bottom, tightly packed, no filter bytes)
+// into a PNG in the same buffer, which must hold encodedSize() bytes: about the raw size
+// plus 0.01 %, so the image never needs a second buffer. Gray8/Palette8: 1 byte per pixel.
+// Rgb8: 3 bytes per pixel.
+Result encodeInPlace(uint8_t* buf, size_t cap, uint32_t width, uint32_t height, Color color, const Palette& palette,
+                     size_t& outLen);
 
 }  // namespace png

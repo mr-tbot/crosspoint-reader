@@ -26,6 +26,8 @@ using PdfText::MAX_PAGE_OUTPUT;
 constexpr size_t MAX_PAGE_XOBJECTS = 4096;
 // Parsed objects held as operands at once, across nested forms (~80 bytes each).
 constexpr size_t MAX_LIVE_OBJECTS = 32768;
+// String bytes held as operands at once, across nested forms.
+constexpr size_t MAX_LIVE_STRING_BYTES = 512 * 1024;
 // Forms and images that failed to decode are skipped on later invocations; past this
 // many distinct failures every further one is skipped too.
 constexpr size_t MAX_FAILED_XOBJECTS = 64;
@@ -110,6 +112,7 @@ struct Interp {
   size_t decodedLeft = MAX_PAGE_DECODED;
   size_t outLimit = 0;  // output size at which the page stops
   size_t liveObjects = 0;
+  size_t liveStringBytes = 0;
   size_t xobjectsLeft = MAX_PAGE_XOBJECTS;
   bool truncated = false;
   uint32_t failedForms[MAX_FAILED_XOBJECTS] = {};
@@ -183,11 +186,11 @@ void Interp::invokeXObject(const std::string& name, const PdfObj* res, const Mat
 
   ByteBuf content;
   const size_t maxOut = decodedLeft < PdfDoc::MAX_DECODED ? decodedLeft : PdfDoc::MAX_DECODED;
-  if (!doc.getStreamData(*form, content, maxOut)) {
+  if (!doc.getStreamData(*form, content, maxOut, 0, true)) {
     failedForms[failedFormCount++] = objNum;
     return;
   }
-  decodedLeft = content.size() >= decodedLeft ? 0 : decodedLeft - content.size();
+  decodedLeft -= content.size();  // cut at maxOut <= decodedLeft
 
   Mat fm;
   if (const PdfObj* mx = form->find("Matrix"); mx && mx->kind == Kind::Array && mx->arr.size() >= 6) {
@@ -211,7 +214,8 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
   std::vector<PdfObj> stack;
   stack.reserve(8);
   std::vector<Mat> gsStack;
-  size_t stackObjects = 0;  // this level's share of liveObjects
+  size_t stackObjects = 0;      // this level's share of liveObjects
+  size_t stackStringBytes = 0;  // and of liveStringBytes
   Mat ctm = ctm0;
   Mat tm, tlm;
   const PdfFont* font = nullptr;
@@ -277,7 +281,9 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
         if (stack.size() < MAX_OPERANDS) {
           stackObjects += lx.lastObjectCount();
           liveObjects += lx.lastObjectCount();
-          if (liveObjects > MAX_LIVE_OBJECTS) {
+          stackStringBytes += lx.lastStringBytes();
+          liveStringBytes += lx.lastStringBytes();
+          if (liveObjects > MAX_LIVE_OBJECTS || liveStringBytes > MAX_LIVE_STRING_BYTES) {
             truncated = true;
             break;
           }
@@ -411,8 +417,11 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
     stack.clear();
     liveObjects -= stackObjects;
     stackObjects = 0;
+    liveStringBytes -= stackStringBytes;
+    stackStringBytes = 0;
   }
   liveObjects -= stackObjects;
+  liveStringBytes -= stackStringBytes;
   return true;
 }
 
@@ -421,7 +430,7 @@ bool Interp::run(const uint8_t* data, size_t len, const PdfObj* res, const Mat& 
 bool PdfText::extractPage(PdfDoc& doc, const PdfDoc::Page& page, PdfFontCache& fonts, std::string& out, bool* anyText,
                           const ImageSink* images) {
   if (anyText) *anyText = false;
-  fonts.trim();
+  fonts.startPage();
 
   PdfObj pageDict;
   if (!doc.loadObject(page.objNum, pageDict) || !pageDict.isDict()) return false;
@@ -431,16 +440,17 @@ bool PdfText::extractPage(PdfDoc& doc, const PdfDoc::Page& page, PdfFontCache& f
   PdfObj cStore;
   const PdfObj* contents = doc.resolve(pageDict.find("Contents"), cStore);
   if (!contents) return true;  // blank page
+  // Past MAX_DECODED the content is cut: the text before the cut is kept.
   auto appendStream = [&](const PdfObj& stm) {
+    if (content.size() + 1 >= PdfDoc::MAX_DECODED) return;
     ByteBuf d;
-    if (!doc.getStreamData(stm, d, PdfDoc::MAX_DECODED)) return;
-    if (content.size() + d.size() + 1 > PdfDoc::MAX_DECODED) return;
+    if (!doc.getStreamData(stm, d, PdfDoc::MAX_DECODED - content.size() - 1, 0, true)) return;
     const uint8_t nl = '\n';
     if (!content.append(d.data(), d.size()) || !content.append(&nl, 1)) doc.noteOutOfMemory();
   };
   if (contents->kind == PdfObj::Kind::Stream) {
     // One stream (the usual case) is interpreted where it was decoded, without a copy.
-    if (!doc.getStreamData(*contents, content, PdfDoc::MAX_DECODED)) content.clear();
+    if (!doc.getStreamData(*contents, content, PdfDoc::MAX_DECODED, 0, true)) content.clear();
   } else if (contents->kind == PdfObj::Kind::Array) {
     for (const auto& el : contents->arr) {
       PdfObj es;

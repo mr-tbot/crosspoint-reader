@@ -47,35 +47,71 @@ void chunk(Writer& w, const char type[4], const uint8_t* data, const size_t len)
 
 }  // namespace
 
-Result encode(const uint8_t* pixels, uint32_t width, uint32_t height, Color color, const Palette& palette,
-              std::unique_ptr<uint8_t[]>& out, size_t& outLen) {
-  out.reset();
-  outLen = 0;
-  if (!pixels || width == 0 || height == 0) return Result::BadInput;
-  if (color == Color::Palette8 && (!palette.rgb || palette.count == 0 || palette.count > 256)) return Result::BadInput;
+namespace {
 
-  const uint32_t bytesPerPixel = (color == Color::Rgb8) ? 3 : 1;
-  const uint64_t rowBytes = (uint64_t)width * bytesPerPixel;
-  // Raw zlib payload: one filter byte (0 = None) per scanline, then the row.
-  const uint64_t rawLen = (rowBytes + 1) * height;
-  if (rawLen > MAX_RAW_BYTES) {
+struct Layout {
+  uint64_t rowBytes;
+  uint64_t rawLen;   // zlib payload: one filter byte (0 = None) per scanline, then the row
+  size_t idatLen;    // zlib header, stored blocks with a 5-byte header each, adler32
+  size_t dataStart;  // offset of the IDAT data
+  size_t total;
+  bool trns;
+};
+
+bool layoutOf(const uint32_t width, const uint32_t height, const Color color, const Palette& palette, Layout& l) {
+  if (width == 0 || height == 0) return false;
+  if (color == Color::Palette8 && (!palette.rgb || palette.count == 0 || palette.count > 256)) return false;
+  l.rowBytes = (uint64_t)width * (color == Color::Rgb8 ? 3 : 1);
+  l.rawLen = (l.rowBytes + 1) * height;
+  if (l.rawLen > MAX_RAW_BYTES) {
     LOG_ERR("PNG", "image too large: %ux%u", width, height);
-    return Result::BadInput;
+    return false;
   }
-  const bool trns =
-      color == Color::Palette8 && palette.transparentIndex >= 0 && palette.transparentIndex < palette.count;
-  const size_t blocks = (size_t)((rawLen + STORED_BLOCK_MAX - 1) / STORED_BLOCK_MAX);
-  // zlib header, stored blocks with a 5-byte header each, adler32.
-  const size_t idatLen = 2 + (size_t)rawLen + blocks * 5 + 4;
-  const size_t total = 8 + (12 + 13) + (color == Color::Palette8 ? 12 + (size_t)palette.count * 3 : 0) +
-                       (trns ? 12 + (size_t)palette.transparentIndex + 1 : 0) + (12 + idatLen) + 12;
-  out = makeUniqueNoThrow<uint8_t[]>(total);
-  if (!out) {
-    LOG_ERR("PNG", "OOM: %u byte PNG", (unsigned)total);
-    return Result::NoMemory;
-  }
-  Writer w{out.get()};
+  l.trns = color == Color::Palette8 && palette.transparentIndex >= 0 && palette.transparentIndex < palette.count;
+  const size_t blocks = (size_t)((l.rawLen + STORED_BLOCK_MAX - 1) / STORED_BLOCK_MAX);
+  l.idatLen = 2 + (size_t)l.rawLen + blocks * 5 + 4;
+  l.dataStart = 8 + (12 + 13) + (color == Color::Palette8 ? 12 + (size_t)palette.count * 3 : 0) +
+                (l.trns ? 12 + (size_t)palette.transparentIndex + 1 : 0) + 8;
+  l.total = l.dataStart + l.idatLen + 4 + 12;
+  return true;
+}
 
+// Where raw zlib-payload byte r lands: after the zlib header and the headers of its block
+// and every block before it.
+size_t rawPos(const Layout& l, const uint64_t r) {
+  return l.dataStart + 2 + (size_t)(5 * (r / STORED_BLOCK_MAX + 1) + r);
+}
+
+}  // namespace
+
+size_t encodedSize(const uint32_t width, const uint32_t height, const Color color, const Palette& palette) {
+  Layout l;
+  return layoutOf(width, height, color, palette, l) ? l.total : 0;
+}
+
+Result encodeInPlace(uint8_t* buf, const size_t cap, const uint32_t width, const uint32_t height, const Color color,
+                     const Palette& palette, size_t& outLen) {
+  outLen = 0;
+  Layout l;
+  if (!buf || !layoutOf(width, height, color, palette, l) || cap < l.total) return Result::BadInput;
+
+  // Rows move to their final place, last byte first. A byte only ever moves up (by the
+  // headers in front of it), and by no less than any byte before it, so nothing is
+  // overwritten before it has moved.
+  for (uint64_t y = height; y-- > 0;) {
+    const uint64_t first = y * (l.rowBytes + 1) + 1;  // raw position of the row's first pixel
+    uint64_t end = first + l.rowBytes;
+    while (end > first) {
+      // The part of the row in end's block.
+      const uint64_t blockStart = (end - 1) / STORED_BLOCK_MAX * STORED_BLOCK_MAX;
+      const uint64_t start = blockStart > first ? blockStart : first;
+      memmove(buf + rawPos(l, start), buf + y * l.rowBytes + (start - first), (size_t)(end - start));
+      end = start;
+    }
+  }
+  for (uint64_t y = 0; y < height; y++) buf[rawPos(l, y * (l.rowBytes + 1))] = 0;  // filter type None
+
+  Writer w{buf};
   static const uint8_t SIG[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
   w.bytes(SIG, sizeof(SIG));
 
@@ -97,7 +133,7 @@ Result encode(const uint8_t* pixels, uint32_t width, uint32_t height, Color colo
 
   if (color == Color::Palette8) {
     chunk(w, "PLTE", palette.rgb, (size_t)palette.count * 3);
-    if (trns) {
+    if (l.trns) {
       // tRNS for an indexed image is one alpha byte per entry, up to and
       // including the transparent one.
       uint8_t* start = beginChunk(w, "tRNS", (size_t)palette.transparentIndex + 1);
@@ -110,45 +146,27 @@ Result encode(const uint8_t* pixels, uint32_t width, uint32_t height, Color colo
   // IDAT: zlib wrapper (0x78 0x01 => deflate, 32K window, no dict; 0x7801 % 31 == 0)
   // around stored deflate blocks, then the adler32 of the raw bytes. Blocks are cut
   // every 65535 raw bytes, independently of row boundaries.
-  uint8_t* idat = beginChunk(w, "IDAT", idatLen);
+  uint8_t* idat = beginChunk(w, "IDAT", l.idatLen);
   w.byte(0x78);
   w.byte(0x01);
   uint32_t adler = (uint32_t)MZ_ADLER32_INIT;
-  uint64_t left = rawLen;
-  uint64_t rawPos = 0;  // position in the virtual stream of (filter byte + row) per row
-  while (true) {
-    const size_t len = left < STORED_BLOCK_MAX ? (size_t)left : STORED_BLOCK_MAX;
-    left -= len;
-    w.byte(left == 0 ? 0x01 : 0x00);
+  for (uint64_t done = 0; done < l.rawLen;) {
+    const size_t len = (size_t)std::min<uint64_t>(l.rawLen - done, STORED_BLOCK_MAX);
+    done += len;
+    w.byte(done == l.rawLen ? 0x01 : 0x00);
     w.byte((uint8_t)(len & 0xFF));
     w.byte((uint8_t)(len >> 8));
     w.byte((uint8_t)(~len & 0xFF));
     w.byte((uint8_t)((~len >> 8) & 0xFF));
-    uint8_t* blockStart = w.p;
-    for (size_t done = 0; done < len;) {
-      const uint64_t y = rawPos / (rowBytes + 1);
-      const uint64_t x = rawPos % (rowBytes + 1);
-      if (x == 0) {
-        w.byte(0);  // filter type None
-        done++;
-        rawPos++;
-        continue;
-      }
-      const size_t take = (size_t)std::min<uint64_t>(rowBytes + 1 - x, len - done);
-      w.bytes(pixels + y * rowBytes + (x - 1), take);
-      done += take;
-      rawPos += take;
-    }
-    adler = (uint32_t)mz_adler32(adler, blockStart, len);
-    if (left == 0) break;
+    adler = (uint32_t)mz_adler32(adler, w.p, len);
+    w.p += len;  // the block's bytes are already in place
   }
   w.be32(adler);
   endChunk(w, idat);
   chunk(w, "IEND", nullptr, 0);
-  outLen = (size_t)(w.p - out.get());
-  if (outLen != total) {
-    LOG_ERR("PNG", "internal: wrote %u of %u bytes", (unsigned)outLen, (unsigned)total);
-    out.reset();
+  outLen = (size_t)(w.p - buf);
+  if (outLen != l.total) {
+    LOG_ERR("PNG", "internal: wrote %u of %u bytes", (unsigned)outLen, (unsigned)l.total);
     outLen = 0;
     return Result::BadInput;
   }

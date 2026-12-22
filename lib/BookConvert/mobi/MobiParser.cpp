@@ -475,10 +475,16 @@ uint32_t MobiParser::readRawText(uint8_t* dst, uint32_t dstLen, const ConvertPro
   if (!file) return 0;
   uint32_t written = 0;
   std::vector<uint8_t> rec;
+  uint32_t reportedAt = 0;  // written, at the last report
   for (uint32_t i = 1; i <= textRecordCount && written < dstLen; i++) {
-    if (!progress.report(static_cast<int>(i * 30 / (textRecordCount + 1u)))) {
-      if (cancelled) *cancelled = true;
-      return 0;
+    // Every 16 records, or sooner once 64 KB of text came out: a record yields at most
+    // MAX_RECORD_TEXT, so the work between reports stays bounded.
+    if (i % 16 == 1 || written - reportedAt >= 64 * 1024) {
+      reportedAt = written;
+      if (!progress.report(static_cast<int>(i * 30 / (textRecordCount + 1u)))) {
+        if (cancelled) *cancelled = true;
+        return 0;
+      }
     }
     if (!readRecord(static_cast<uint16_t>(i), rec)) {
       if (err != Error::ReadFailed) err = Error::Decompress;

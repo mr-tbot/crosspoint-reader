@@ -25,19 +25,23 @@ class PdfFont {
   // Heap bytes held, for the cache budget.
   size_t heapBytes() const { return cmapCap * sizeof(MapEntry) + dstPool.capacity(); }
 
-  uint32_t objNum = 0;  // cache key; 0 = direct (uncacheable) dict
+  uint64_t key = 0;       // cache key (PdfFontCache)
+  uint32_t lastPage = 0;  // last page that used it (PdfFontCache)
 
  private:
+  // Codes are at most two bytes, so 16 bits hold every code.
   struct MapEntry {
-    uint32_t lo = 0;
-    uint32_t hi = 0;
+    uint16_t lo = 0;
+    uint16_t hi = 0;
+    uint16_t base = 0;    // first code of the CMap entry this piece comes from
+    uint16_t dstLen = 0;  // UTF-16 code units; last unit += (code - base)
     uint32_t dstOfs = 0;  // into dstPool, in UTF-16 code units
-    uint16_t dstLen = 0;  // UTF-16 code units; last unit += (code - lo)
   };
 
   void parseToUnicode(const uint8_t* d, size_t len);
   bool addEntry(uint32_t lo, uint32_t hi, const std::string& dstBytes);
   void sortMap();
+  void splitOverlaps();
   bool mapCode(uint32_t code, std::string& out) const;
 
   // Sorted by lo and non-overlapping once build() returns. Nothrow storage: a CMap can
@@ -53,23 +57,31 @@ class PdfFont {
   uint8_t codeBytes = 1;
 };
 
-// Document-lifetime font cache keyed on the font object number, so fonts
-// shared across pages are built (ToUnicode parsed) once. Fonts are never dropped
-// within a page (the interpreter holds pointers to them); past MAX_FONTS fonts or
-// MAX_BYTES held, a font not yet cached is refused for the rest of the page.
+// Document-lifetime font cache, so fonts shared across pages are built (ToUnicode
+// parsed) once. Keyed on the font object number, or for a direct font dict on a hash of
+// its contents (equal dicts build equal fonts). A font used on the current page is never
+// dropped (the interpreter holds pointers to it). Room for a new font is made by dropping
+// the fonts least recently used on earlier pages; when the fonts of the current page alone
+// fill MAX_FONTS or MAX_BYTES, a font not yet cached is refused for the rest of the page.
 class PdfFontCache {
  public:
-  // Fonts one page may use, and their heap. A full two-byte ToUnicode map is about 1.3 MB.
+  // Fonts held, and their heap. A full two-byte ToUnicode map is about 1 MB.
   static constexpr size_t MAX_FONTS = 64;
   static constexpr size_t MAX_BYTES = 2u * 1024 * 1024;
 
   // fontRef: the value from a resources /Font dict (Ref or inline dict). Null when the
   // font is unusable or refused; the text then decodes as Latin-1.
   const PdfFont* get(PdfDoc& doc, const PdfObj* fontRef);
-  // Call between pages only — invalidates PdfFont pointers when trimming.
-  void trim();
+  // Call before each page. Fonts of earlier pages may be dropped from here on, which
+  // invalidates pointers to them.
+  void startPage() { page++; }
 
  private:
+  // Drops fonts of earlier pages, least recently used first, until `fits` holds.
+  template <typename Fits>
+  void evictUntil(Fits fits);
+
   std::vector<std::unique_ptr<PdfFont>> fonts;
   size_t bytes = 0;
+  uint32_t page = 1;
 };

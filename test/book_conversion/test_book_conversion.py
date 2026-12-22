@@ -965,25 +965,78 @@ class CacheAndIdentityTests(unittest.TestCase):
         self.bump_converter(cache, chapters=40)
         self.assertEqual(convert(src, cache)["result"], "Ok")
         self.assertEqual(read_bytes(os.path.join(cache, "progress.bin")), struct.pack("<HH", 3, 0))
-
-    def test_position_kept_by_an_interrupted_reset_comes_back(self):
-        book = build_mobi(SAMPLE_HTML.encode("cp1252"), compression=1)
-        src = self.write("book.mobi", book)
-        cache = os.path.join(self.dir, "cache")
+        # The end of the book (chapter == chapter count) stays the end.
+        with open(os.path.join(cache, "progress.bin"), "wb") as f:
+            f.write(struct.pack("<HH", 40, 0))
+        self.bump_converter(cache, chapters=40)
         self.assertEqual(convert(src, cache)["result"], "Ok")
-        # A reset moved progress.bin aside, then stopped before clearing the folder.
-        with open(cache + ".progress", "wb") as f:
-            f.write(b"\x02\x00\x05\x00")
+        self.assertEqual(read_bytes(os.path.join(cache, "progress.bin")), struct.pack("<HH", 4, 0))
+
+    def test_position_survives_an_unfinished_reconversion(self):
+        # A reconversion that does not finish (Back, a sleep press, a read error, a power cut while
+        # the folder is cleared, a tag that cannot be written) must not cost the reading position:
+        # the next open converts again and still knows it belongs to this book.
+        sentence = "Some filler text for a longer book. "
+        src = self.write("big.mobi", build_mobi(("<p>" + sentence * 20000 + "</p>").encode()))
+        cache = os.path.join(self.dir, "cache")
+        progress, kept = os.path.join(cache, "progress.bin"), cache + ".progress"
+        self.assertEqual(convert(src, cache)["result"], "Ok")
+        tag = read_bytes(os.path.join(cache, "converted.tag"))
+        pos = struct.pack("<HHHI", 3, 7, 12, 4000)
+
+        def unfinished(option, expected, prepare):
+            with self.subTest(option=option, prepare=prepare.__name__):
+                with open(progress, "wb") as f:
+                    f.write(pos)
+                prepare()
+                self.assertEqual(convert(src, cache, option)["result"], expected)
+                self.assertEqual(convert(src, cache)["result"], "Ok")
+                self.assertEqual(read_bytes(progress), pos)
+                self.assertTrue(self.tagged(cache))
+                self.assertFalse(os.path.exists(kept))
+
+        def epub_missing():
+            os.remove(os.path.join(cache, "converted.epub"))
+
+        def new_converter():
+            self.bump_converter(cache)
+
+        for prepare in (epub_missing, new_converter):
+            unfinished("cancel=50", "Cancelled", prepare)
+        unfinished("failread=200", "ReadFailed", new_converter)
+        unfinished("failopen=converted.tag", "Ok", new_converter)
+
+        # Power lost while the folder was cleared: the position waits beside it with the identity
+        # of its book, and the tag and EPUB are already gone.
+        with open(kept, "wb") as f:
+            f.write(tag + pos)
+        for name in ("converted.tag", "converted.epub", "progress.bin"):
+            os.remove(os.path.join(cache, name))
         again = convert(src, cache)
-        self.assertEqual((again["result"], again["progress_calls"]), ("Ok", "0"))
-        self.assertEqual(read_bytes(os.path.join(cache, "progress.bin")), b"\x02\x00\x05\x00")
-        self.assertFalse(os.path.exists(cache + ".progress"))
-        # A stray copy next to a folder that has its own position is dropped.
-        with open(cache + ".progress", "wb") as f:
+        self.assertEqual(again["result"], "Ok")
+        self.assertGreater(int(again["progress_calls"]), 0)
+        self.assertEqual(read_bytes(progress), pos)
+        self.assertFalse(os.path.exists(kept))
+        # ... or before anything was cleared: the conversion is redone, the position stays.
+        with open(kept, "wb") as f:
+            f.write(tag + pos)
+        self.assertGreater(int(convert(src, cache)["progress_calls"]), 0)
+        self.assertEqual(read_bytes(progress), pos)
+        # The bare progress.bin an earlier firmware kept there, without an identity, belongs to the
+        # folder's own book.
+        with open(kept, "wb") as f:
             f.write(b"\x09\x00\x09\x00")
-        convert(src, cache)
-        self.assertEqual(read_bytes(os.path.join(cache, "progress.bin")), b"\x02\x00\x05\x00")
-        self.assertFalse(os.path.exists(cache + ".progress"))
+        self.assertEqual(convert(src, cache)["result"], "Ok")
+        self.assertEqual(read_bytes(progress), b"\x09\x00\x09\x00")
+        # A position kept for a different book is not restored, and an unreadable copy is dropped.
+        other = bytearray(tag)
+        other[12] ^= 0xFF  # fingerprint
+        for stray in (bytes(other) + pos, b"\x09"):
+            with open(kept, "wb") as f:
+                f.write(stray)
+            convert(src, cache)
+            self.assertFalse(os.path.exists(kept))
+            self.assertFalse(os.path.exists(progress))
 
     def test_fingerprint_samples_the_whole_file(self):
         # Over 256 KB the fingerprint reads 32 spaced windows: a same-size change past the first
@@ -1448,7 +1501,8 @@ class HostileInputTests(unittest.TestCase):
         started = time.monotonic()
         result = convert(path, cache, *options, timeout=300, **kw)
         self.assertLess(time.monotonic() - started, seconds, f"{name} took too long")
-        self.assertEqual(result["result"], expected, name)
+        if expected is not None:
+            self.assertEqual(result["result"], expected, name)
         return result, os.path.join(cache, "converted.epub")
 
     def chapters(self, epub):
@@ -1474,11 +1528,41 @@ class HostileInputTests(unittest.TestCase):
             self.assertEqual(sum(1 for name in z.namelist() if name.startswith("OEBPS/images/")), 2000)
 
     def test_mobi_missing_image_is_read_once(self):
-        # 8000 references to one 1 MB record that is not an image: its signature is read, once.
-        # (The fingerprint reads 32 KB windows of the file in 1024 calls of 256 bytes.)
+        # 8000 references to one 1 MB record that is not an image: its signature is read, once, and
+        # never the record. (The fingerprint reads 32 KB windows of the file in 1024 calls of 256
+        # bytes, 256 KB in all.)
         body = b"<p>" + b'<img recindex="1">' * 8000
         result, _ = self.run_book("img_miss.mobi", text_book(body, images=[b"\0" * (1000 * 1024)]))
         self.assertLess(int(result["reads"]), 1024 + 100)
+        self.assertLess(int(result["read_bytes"]), 256 * 1024 + len(body) + 64 * 1024)
+
+    def test_mobi_images_report_progress(self):
+        # A comic: one short page of text referencing 300 image records of 100 KB. The images are
+        # 30 MB of reads with no text between them; progress must still come every few hundred KB
+        # (the watchdog, the Back key), and each record is read once.
+        body = b"<p>" + b"".join(b'<img recindex="%d">' % i for i in range(1, 301)) + b"</p>"
+        images = [b"\xff\xd8\xff\xe0" + bytes([i % 256]) * (100 * 1024) for i in range(300)]
+        result, epub = self.run_book("comic.mobi", text_book(body, images=images))
+        self.assertGreater(int(result["progress_calls"]), 100)
+        self.assertLess(int(result["read_bytes"]), 300 * 101 * 1024 + 512 * 1024)
+
+    def test_mobi_thousands_of_chapters(self):
+        # 9990 page-break chapters with headings of 60 escaped '&': the package files (content.opf,
+        # toc.ncx) and the per-chapter lists pass a megabyte each. They must fit, or the conversion
+        # must fail with NoMemory, at every heap size: never abort.
+        body = b"".join(b"<h1>" + b"&amp;" * 60 + b"</h1><p>" + b"x" * 130 + b"</p><mbp:pagebreak/>"
+                        for _ in range(9990))
+        data = text_book(body)
+        result, epub = self.run_book("chapters.mobi", data, seconds=60)
+        self.assertEqual(len(self.chapters(epub)), 9990)
+        with zipfile.ZipFile(epub) as z:
+            ncx = z.read("OEBPS/toc.ncx")
+        self.assertEqual(ncx.count(b"&amp;" * 60), 9990)
+        # The lists grow in steps, so an unchecked one aborts only in narrow windows of heap size.
+        for budget in range(6 << 20, (7 << 20) + 1, 32 << 10):
+            with self.subTest(budget=budget):
+                self.assertIn(self.run_book(f"chapters_{budget}.mobi", data, expected=None, budget=budget,
+                                            seconds=60)[0]["result"], ("Ok", "NoMemory"))
 
     def test_mobi_cover_offset_at_int32_max(self):
         exth = b"EXTH" + struct.pack(">II", 24, 1) + struct.pack(">III", 201, 12, 0x7FFFFFFF)
@@ -1507,17 +1591,18 @@ class HostileInputTests(unittest.TestCase):
         self.assertLess(sum(self.chapters(epub).values()), 80 * 1024)
 
     def test_pdf_single_show_is_capped(self):
-        # One Tj of 1 MB of '&' would escape to 5 MB; the page stops at its 1 MB output limit.
-        result, epub = self.run_book("amp_tj.pdf", one_page_pdf(b"BT /F1 12 Tf (" + b"&" * (1024 * 1024 - 16) +
+        # One Tj of 256 KB of '&' (the most one string may hold) would escape to 1.25 MB; the page
+        # stops at its 1 MB output limit.
+        result, epub = self.run_book("amp_tj.pdf", one_page_pdf(b"BT /F1 12 Tf (" + b"&" * (256 * 1024 - 16) +
                                                                     b") Tj ET"))
         self.assertLess(max(self.chapters(epub).values()), 1100 * 1024)
 
     def test_pdf_cmap_amplification_is_capped(self):
-        # Each one-byte code maps to 8 UTF-16 units: a 512 KB string would decode to 12 MB.
+        # Each one-byte code maps to 8 UTF-16 units: a 256 KB string would decode to 6 MB.
         cmap = (b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <00> <FF> <" +
                 b"00410042004300440045004600470048" + b"> endbfrange")
         font = b"<< /Type /Font /Subtype /Type1 /BaseFont /X /ToUnicode 6 0 R >>"
-        data = one_page_pdf(b"BT /F1 12 Tf (" + b"a" * (512 * 1024) + b") Tj ET", font=font, extra=[pdf_stream(cmap)])
+        data = one_page_pdf(b"BT /F1 12 Tf (" + b"a" * (256 * 1024 - 16) + b") Tj ET", font=font, extra=[pdf_stream(cmap)])
         result, epub = self.run_book("cmap_amp.pdf", data)
         self.assertLess(max(self.chapters(epub).values()), 1100 * 1024)
 
@@ -1631,6 +1716,206 @@ class HostileInputTests(unittest.TestCase):
                 result, epub = self.run_book(f"huge_rgb_{budget}.pdf", data, budget=budget)
                 with zipfile.ZipFile(epub) as z:
                     self.assertFalse([n for n in z.namelist() if n.startswith("OEBPS/images/")])
+
+    def text_of(self, epub):
+        with zipfile.ZipFile(epub) as z:
+            markup = b"".join(z.read(n) for n in sorted(z.namelist()) if n.endswith(".xhtml")).decode()
+        return html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<head>.*?</head>", "", markup, flags=re.S)))
+
+    def test_pdf_fonts_stay_cached_across_pages(self):
+        # 40 pages share four fonts whose ToUnicode maps hold 20,000 codes each (1.7 MB of maps,
+        # under the cache budget): each map is read and parsed once, not once per page.
+        objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>"}
+        fonts = b""
+        rng = random.Random(7)
+        for k in range(4):
+            cmap = b"beginbfchar\n" + b"".join(b"<%04X><%04X>\n" % (j, 0x4E00 + rng.randrange(20000))
+                                               for j in range(1, 20001)) + b"endbfchar\n"
+            objs[3 + 2 * k] = pdf_stream(zlib.compress(cmap), b" /Filter /FlateDecode")
+            objs[4 + 2 * k] = b"<< /Type /Font /Subtype /Type0 /BaseFont /F%d /ToUnicode %d 0 R >>" % (k, 3 + 2 * k)
+            fonts += b"/F%d %d 0 R " % (k, 4 + 2 * k)
+        kids = []
+        for p in range(40):
+            content = b"BT " + b"".join(b"/F%d 11 Tf 72 %d Td <0001 0002> Tj " % (k, 700 - 20 * k) for k in range(4))
+            objs[100 + 2 * p] = (b"<< /Type /Page /Parent 2 0 R /Resources << /Font << " + fonts +
+                                 b">> >> /Contents %d 0 R >>" % (101 + 2 * p))
+            objs[101 + 2 * p] = pdf_stream(content + b"ET")
+            kids.append(b"%d 0 R" % (100 + 2 * p))
+        objs[2] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count 40 >>"
+        data = write_pdf(objs)
+        result, epub = self.run_book("cjk_pages.pdf", data)
+        self.assertLess(int(result["read_bytes"]), 4 * len(data))  # 40 times the maps: 16 MB
+
+    def test_pdf_fonts_of_one_page_are_bounded(self):
+        # One page selects 30 fonts whose maps hold 20,000 codes each (about 12 MB together). Fonts
+        # past the cache budget are refused for that page, and their text falls back to Latin-1,
+        # rather than the conversion running out of memory.
+        cmap = b"beginbfchar\n" + b"".join(b"<%04X><%04X>\n" % (j, 0x4E00 + j % 20000) for j in range(1, 20001)) + \
+            b"endbfchar\n"
+        objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                5: pdf_stream(zlib.compress(cmap), b" /Filter /FlateDecode")}
+        fonts, content = b"", b"BT "
+        for k in range(30):
+            objs[10 + k] = b"<< /Type /Font /Subtype /Type0 /BaseFont /F%d /ToUnicode 5 0 R >>" % k
+            fonts += b"/F%d %d 0 R " % (k, 10 + k)
+            content += b"/F%d 11 Tf 72 %d Td <0001> Tj " % (k, 700 - 20 * k)
+        objs[3] = b"<< /Type /Page /Parent 2 0 R /Resources << /Font << " + fonts + b">> >> /Contents 4 0 R >>"
+        objs[4] = pdf_stream(content + b"ET")
+        result, epub = self.run_book("thirty_fonts.pdf", write_pdf(objs))
+        self.assertIn("\u4e01", self.text_of(epub))
+
+    def test_pdf_inline_font_is_built_once(self):
+        # A direct font dict (MacRoman with a ToUnicode map) selected by 120 Tf on one page: built
+        # once and reused, so every line decodes through the map; none falls back to Latin-1.
+        cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <20> <7E> <0020> endbfrange"
+        font = (b"<< /Type /Font /Subtype /Type1 /BaseFont /X /Encoding /MacRomanEncoding /ToUnicode 5 0 R >>")
+        objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                3: b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 " + font + b" >> >> /Contents 4 0 R >>",
+                4: pdf_stream(b"BT " + b"".join(b"/F1 12 Tf 0 -14 Td (line%03d caf\x8e) Tj " % i for i in range(120)) +
+                              b"ET"),
+                5: pdf_stream(cmap)}
+        result, epub = self.run_book("inline_font120.pdf", write_pdf(objs))
+        self.assertEqual(self.text_of(epub).count("caf\u00e9"), 120)
+        # Two different direct dicts are two fonts.
+        other = font.replace(b"/MacRomanEncoding", b"/WinAnsiEncoding")
+        objs[3] = (b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 " + font + b" /F2 " + other +
+                   b" >> >> /Contents 4 0 R >>")
+        objs[4] = pdf_stream(b"BT /F1 12 Tf (a\x8e) Tj /F2 12 Tf 0 -14 Td (b\xe9) Tj ET")
+        result, epub = self.run_book("inline_fonts2.pdf", write_pdf(objs))
+        self.assertEqual(self.text_of(epub).split(), ["a\u00e9", "b\u00e9"])
+
+    def test_pdf_cmap_overlaps_keep_the_first_definition(self):
+        # Where CMap entries overlap, each code keeps the mapping defined first; a later entry
+        # loses only the codes already taken, never the rest of its range.
+        font = b"<< /Type /Font /Subtype /Type1 /BaseFont /X /ToUnicode 6 0 R >>"
+        cases = [
+            # <20>-<40> first, then <30>-<7E> -> U+0430: 0x41.. take the second range.
+            (b"2 beginbfrange <20> <40> <0020> <30> <7E> <0430> endbfrange", b"ABC xyz",
+             "\u0441\u0442\u0443 \u0478\u0479\u047a"),
+            # A bfchar at the first code of a later range takes only that code.
+            (b"1 beginbfchar <20> <0020> endbfchar 1 beginbfrange <20> <7E> <0420> endbfrange", b"Hello World",
+             "\u0448\u0465\u046c\u046c\u046f \u0457\u046f\u0472\u046c\u0464"),
+            # A later range starting lower than an earlier one, inside and past it.
+            (b"1 beginbfrange <41> <43> <0058> endbfrange 1 beginbfrange <40> <45> <0061> endbfrange", b"@ABCDE",
+             "aXYZef"),
+            # Nested: an inner range defined first splits an outer one into two pieces.
+            (b"1 beginbfchar <42> <005A> endbfchar 1 beginbfrange <41> <44> <0061> endbfrange", b"ABCD", "aZcd"),
+        ]
+        for i, (ranges, shown, expected) in enumerate(cases):
+            with self.subTest(i=i):
+                cmap = b"1 begincodespacerange <00> <FF> endcodespacerange " + ranges
+                data = one_page_pdf(b"BT /F1 12 Tf 72 700 Td (" + shown + b") Tj ET", font=font, extra=[pdf_stream(cmap)])
+                result, epub = self.run_book(f"overlap{i}.pdf", data)
+                self.assertEqual(self.text_of(epub).strip(), expected)
+
+    def test_pdf_object_stream_thrash_is_bounded(self):
+        # 2000 page-tree nodes alternate between two object streams of 1.9 MB decoded each, which do
+        # not fit the object-stream cache together: each node would inflate 1.9 MB again (44 s on the
+        # host). The decode budget stops it; progress comes while inflating, not only between reads.
+        out = bytearray(b"%PDF-1.5\n")
+        entries = {}
+
+        def obj(num, body):
+            entries[num] = (1, len(out), 0)
+            out.extend(b"%d 0 obj\n" % num + body + b"\nendobj\n")
+
+        leaves = list(range(10, 2010))
+        obj(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+        obj(2, b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % i for i in leaves) + b"] /Count 0 >>")
+        for g in range(2):
+            stm, pad = 3000 + g, 3002 + g
+            members = leaves[g::2] + [pad]
+            header, body = bytearray(), bytearray()
+            for i, num in enumerate(members):
+                header += b"%d %d " % (num, len(body))
+                body += (b"(" + b"x" * (1900 * 1024) + b")" if num == pad else b"<< /Type /Pages /Kids [] /Count 0 >>")
+                body += b"\n"
+                entries[num] = (2, stm, i)
+            data = zlib.compress(bytes(header) + bytes(body), 9)
+            obj(stm, b"<< /Type /ObjStm /N %d /First %d /Length %d /Filter /FlateDecode >>\nstream\n" %
+                (len(members), len(header), len(data)) + data + b"\nendstream")
+        size = max(entries) + 2
+        entries[size - 1] = (1, len(out), 0)
+        rows = zlib.compress(b"".join(struct.pack(">BIH", *entries.get(n, (0, 0, 0xFFFF))) for n in range(size)))
+        at = len(out)
+        out += (b"%d 0 obj\n<< /Type /XRef /Size %d /W [1 4 2] /Filter /FlateDecode /Length %d /Root 1 0 R >>\n"
+                b"stream\n" % (size - 1, size, len(rows)) + rows + b"\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n" % at)
+        result, _ = self.run_book("objstm_thrash.pdf", bytes(out), expected="Unsupported", seconds=10)
+        self.assertLess(float(result["max_gap_ms"]), 250)
+
+    def test_pdf_long_strings_never_abort(self):
+        # A 1 MB show string and a 1 MB /Title: longer than any string the lexer keeps (256 KB), so
+        # they fail to parse instead of growing a std::string at every heap size.
+        tj = one_page_pdf(b"BT /F1 12 Tf (" + b"a" * (1000 * 1024) + b") Tj ET 72 700 Td")
+        objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                3: b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+                4: pdf_stream(b"BT /F1 12 Tf 72 700 Td (hello) Tj ET"),
+                5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                6: b"<< /Title (" + b"&" * (1024 * 1024 - 100) + b") /Author (x) >>"}
+        title = write_pdf(objs, trailer=b"/Root 1 0 R /Info 6 0 R")
+        # 32 operands of 250 KB each, held at once: 8 MB unless the page stops at its operand budget.
+        many = one_page_pdf(b"BT /F1 12 Tf " + (b"(" + b"b" * (250 * 1024) + b") ") * 40 + b"Tj ET")
+        for name, data in (("long_tj.pdf", tj), ("long_title.pdf", title), ("many_strings.pdf", many)):
+            for budget in range(2 << 20, 7 << 20, 256 << 10):
+                with self.subTest(name=name, budget=budget):
+                    self.run_book(name, data, expected=None, budget=budget)
+
+    def test_pdf_page_content_past_the_cap_keeps_its_text(self):
+        # A vector-heavy page whose content decodes to 2.5 MB, over the 2 MB a stream may decode to:
+        # the content is cut there, and the text before the cut is kept.
+        body = b"BT /F1 12 Tf 72 700 Td (important words on a map page) Tj ET\n" + b"10 10 m 20 20 l S\n" * 140000
+        result, epub = self.run_book("bigcontent.pdf", one_page_pdf(body))
+        self.assertEqual(self.text_of(epub).split(), "important words on a map page".split())
+
+    def test_pdf_hex_content_stream(self):
+        # ASCIIHex doubles the stream: 1.2 MB of content is 2.4 MB encoded, over what a stream may
+        # take raw; it is decoded while it is read rather than held whole.
+        line = b"BT /F1 12 Tf 72 700 Td (word ) Tj ET\n"
+        body = line * (1200 * 1024 // len(line))
+        objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                3: b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+                4: pdf_stream(body.hex().encode() + b">", b" /Filter /ASCIIHexDecode"),
+                5: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}
+        result, epub = self.run_book("hex_content.pdf", write_pdf(objs))
+        self.assertEqual(self.text_of(epub).split().count("word"), 1200 * 1024 // len(line))
+        self.assertLess(int(result["peak"]), 4 * 1024 * 1024)
+
+    def test_pdf_stream_over_its_cap_is_refused(self):
+        # A ToUnicode map may decode to 1 MB. One a byte over is refused whole, also when the inflate
+        # chunk that crosses the cap is its last: the text falls back to the font's encoding (Latin-1
+        # here) instead of the map's Cyrillic.
+        cmap = b"1 beginbfrange <61> <7A> <0430> endbfrange\n"
+        for size, expected in ((1024 * 1024 - 64, "\u0430\u0431\u0432"), (1024 * 1024 + 1, "abc"),
+                               (1024 * 1024 + 8192, "abc")):
+            with self.subTest(size=size):
+                padded = cmap + b"%" + b"x" * (size - len(cmap) - 2) + b"\n"
+                font = b"<< /Type /Font /Subtype /Type1 /BaseFont /X /ToUnicode 6 0 R >>"
+                data = one_page_pdf(b"BT /F1 12 Tf 72 700 Td (abc) Tj ET", font=font,
+                                    extra=[pdf_stream(zlib.compress(padded), b" /Filter /FlateDecode")])
+                result, epub = self.run_book(f"cap_{size}.pdf", data)
+                self.assertEqual(self.text_of(epub).strip(), expected)
+
+    def test_pdf_scan_is_encoded_in_place(self):
+        # A 1550 x 1550 grayscale scan (2.3 MB of samples): the PNG is written over the samples, so
+        # the conversion holds about one copy of the image, not two.
+        side = 1550
+        pixels = bytes((x * 7 + y) & 0xFF for y in range(side) for x in range(side))
+        img = pdf_stream(zlib.compress(pixels), b" /Type /XObject /Subtype /Image /Width %d /Height %d "
+                         b"/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode" % (side, side))
+        data = one_page_pdf(b"q 100 0 0 100 0 0 cm /Im1 Do Q", extra=[img], resources=b"/XObject << /Im1 6 0 R >>")
+        result, epub = self.run_book("scan1550.pdf", data)
+        self.assertLess(int(result["peak"]), len(pixels) + 3 * 1024 * 1024)
+        with zipfile.ZipFile(epub) as z:
+            png = z.read([n for n in z.namelist() if n.endswith(".png")][0])
+        self.assertEqual(parse_png(png)[4], pixels)
+
+    def test_zip_write_failure_is_sticky(self):
+        # After one failed write no entry is added and the archive is never finished, whichever
+        # write it was.
+        for n in range(1, 12):
+            with self.subTest(failing_write=n):
+                out = run("zipsticky", os.path.join(self.dir, f"z{n}.zip"), n).decode()
+                self.assertEqual(out.split(), ["failed=1", "ok_after_failure=0", "finished=0"])
 
 
 if __name__ == "__main__":

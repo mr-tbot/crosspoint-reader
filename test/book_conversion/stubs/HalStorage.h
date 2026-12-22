@@ -38,7 +38,9 @@ class HalFile : public Print {
     if (!fp) return -1;
     // Optional fault injection: read call number failReadAt fails as a card error would.
     if (++readCalls == failReadAt) return -1;
-    return static_cast<int>(std::fread(dst, 1, len, fp));
+    const size_t got = std::fread(dst, 1, len, fp);
+    readBytes += static_cast<int64_t>(got);
+    return static_cast<int>(got);
   }
   size_t write(uint8_t b) override { return write(&b, 1); }
   size_t write(const uint8_t* data, size_t len) override {
@@ -58,6 +60,7 @@ class HalFile : public Print {
   }
   static inline int64_t writeBudget = -1;
   static inline int64_t readCalls = 0;
+  static inline int64_t readBytes = 0;
   static inline int64_t writeCalls = 0;
   static inline int64_t failReadAt = -1;
   static inline int64_t failWriteAt = -1;

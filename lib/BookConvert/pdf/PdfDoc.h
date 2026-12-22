@@ -59,6 +59,12 @@ class ByteBuf {
   void truncate(size_t newLen) {
     if (newLen < len) len = newLen;
   }
+  // Hands the storage over; the buffer is empty afterwards.
+  std::unique_ptr<uint8_t[]> release() {
+    len = 0;
+    cap = 0;
+    return std::move(d);
+  }
 
  private:
   std::unique_ptr<uint8_t[]> d;
@@ -101,7 +107,9 @@ class PdfDoc {
   // Decode a Stream object's data through its /Filter chain. False when the
   // stream is corrupt, decodes to more than maxOut bytes, or uses an unsupported
   // filter (DCT/JPX/LZW/...). sizeHint: the expected decoded size, reserved up front.
-  bool getStreamData(const PdfObj& stream, ByteBuf& out, size_t maxOut, size_t sizeHint = 0);
+  // With cut, a stream that decodes to more than maxOut keeps its first maxOut bytes
+  // instead (content streams: the text before the cut is still worth having).
+  bool getStreamData(const PdfObj& stream, ByteBuf& out, size_t maxOut, size_t sizeHint = 0, bool cut = false);
   // Raw (still encoded) stream bytes. Used for /DCTDecode image passthrough,
   // where the encoded JPEG *is* the wanted output.
   bool getRawStream(const PdfObj& stream, ByteBuf& out, size_t maxOut);
@@ -123,6 +131,14 @@ class PdfDoc {
   static constexpr size_t FIRST_OBJ_WINDOW = 2048;
   // Decoded object streams kept for reuse, together. Real ones are tens of KB.
   static constexpr size_t OBJSTM_CACHE_BYTES = 2u * 1024 * 1024;
+  // Object-stream bytes decoded per document, cache misses included: the larger of these
+  // two. Objects whose stream would go past it are unusable. A real file decodes each of its
+  // object streams about once; a crafted one can make two large streams evict each other on
+  // every object it asks for.
+  static constexpr size_t OBJSTM_DECODE_MIN = 64u * 1024 * 1024;
+  static constexpr size_t OBJSTM_DECODE_PER_FILE_BYTE = 32;
+  // Decoded bytes between progress reports while inflating: decoding needs no reads.
+  static constexpr size_t INFLATE_BYTES_PER_TICK = 1024 * 1024;
   // Reads between progress reports. Each is at most a few KB except the large stream reads.
   static constexpr uint32_t READS_PER_TICK = 64;
 
@@ -152,9 +168,10 @@ class PdfDoc {
   void storeXref(uint32_t num, uint8_t type, uint32_t val, uint16_t aux);
   bool loadObjectAt(uint32_t ofs, uint32_t expectNum, PdfObj& out, int depth);
   bool loadFromObjStm(uint32_t stmNum, uint32_t wantNum, PdfObj& out, int depth);
-  bool applyFilter(const std::string& name, const PdfObj* parms, ByteBuf& in, ByteBuf& out, size_t maxOut);
+  bool applyFilter(const std::string& name, const PdfObj* parms, ByteBuf& in, ByteBuf& out, size_t maxOut, bool cut);
   bool applyPredictor(const PdfObj* parms, ByteBuf& buf);
-  bool inflateAll(const uint8_t* src, size_t len, ByteBuf& out, size_t maxOut);
+  bool inflateAll(const uint8_t* src, size_t len, ByteBuf& out, size_t maxOut, bool cut);
+  bool readHexStream(const PdfObj& stream, ByteBuf& out, size_t maxOut, size_t sizeHint);
   bool collectPages(uint32_t nodeNum, uint32_t inheritedResOwner, int depth);
 
   HalFile file;
@@ -171,6 +188,11 @@ class PdfDoc {
   size_t visitedCount = 0;
   ObjStmSlot objStmCache[4];  // ponytail: tiny LRU; grow if ObjStm-heavy PDFs thrash
   uint32_t objStmClock = 0;
+  size_t objStmDecodeLeft = 0;
+  uint32_t failedObjStm[8] = {};  // object streams that did not decode, not tried again
+  uint32_t failedObjStmNext = 0;
+  size_t inflated = 0;  // bytes inflated so far, failed streams included
+  size_t inflatedAtTick = 0;
   ByteBuf window;  // reused object-parse window
 
   const ConvertProgress* progress = nullptr;

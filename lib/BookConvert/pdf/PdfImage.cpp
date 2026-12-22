@@ -299,9 +299,23 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
     return false;
   }
 
+  const png::Color color = lay.space == CS::Rgb    ? png::Color::Rgb8
+                           : lay.space == CS::Gray ? png::Color::Gray8
+                                                   : png::Color::Palette8;
+  png::Palette pal;
+  if (lay.space == CS::Indexed) {
+    pal.rgb = palette.get();
+    pal.count = PALETTE_ENTRIES;
+  }
+  // The PNG is encoded where the raster is (stored deflate: the raster plus 0.01 %).
+  const size_t pngSize = png::encodedSize((uint32_t)w, (uint32_t)h, color, pal);
+  if (pngSize == 0) return false;
+
   ByteBuf samples;
-  // The hint (rows plus a PNG predictor tag each) lets the decoder allocate once.
-  if (!doc.getStreamData(img, samples, (size_t)MAX_SAMPLE_BYTES, (size_t)(srcRowBytes * h + h))) {
+  // The hint (rows plus a PNG predictor tag each, or the PNG when that is larger) lets the
+  // decoder allocate once, and the PNG then needs no second buffer.
+  const size_t hint = std::max((size_t)(srcRowBytes * h + h), bpc == 8 ? pngSize : 0);
+  if (!doc.getStreamData(img, samples, (size_t)MAX_SAMPLE_BYTES, hint)) {
     LOG_ERR("PDF", "image: sample stream undecodable, skipped");
     return false;
   }
@@ -314,10 +328,12 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
 
   // Sub-byte depths expand into their own buffer; 8-bit samples are already the
   // PNG row layout, so the decoded stream doubles as the raster.
-  std::unique_ptr<uint8_t[]> expanded;
-  uint8_t* raster = samples.data();
-  if (bpc != 8) {
-    expanded = makeUniqueNoThrow<uint8_t[]>((size_t)outTotal);
+  std::unique_ptr<uint8_t[]> raster;
+  if (bpc == 8) {
+    if (!samples.reserve(pngSize)) return false;  // ByteBuf counts the failure: NoMemory
+    raster = samples.release();
+  } else {
+    auto expanded = makeUniqueNoThrow<uint8_t[]>(pngSize);
     if (!expanded) {
       LOG_ERR("PDF", "OOM: %llu byte raster", (unsigned long long)outTotal);
       doc.noteOutOfMemory();
@@ -338,8 +354,8 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
         bit += (uint32_t)bpc;
       }
     }
-    raster = expanded.get();
-    samples = ByteBuf();  // not needed past here; the PNG needs the room
+    raster = std::move(expanded);
+    samples = ByteBuf();  // not needed past here
   }
 
   // /Decode [1 0 ...]: inverted intensity range. Very common on bilevel scans
@@ -353,20 +369,11 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
     }
   }
 
-  const png::Color color = lay.space == CS::Rgb    ? png::Color::Rgb8
-                           : lay.space == CS::Gray ? png::Color::Gray8
-                                                   : png::Color::Palette8;
-  png::Palette pal;
-  if (lay.space == CS::Indexed) {
-    pal.rgb = palette.get();
-    pal.count = PALETTE_ENTRIES;
-  }
-  const png::Result encoded = png::encode(raster, (uint32_t)w, (uint32_t)h, color, pal, out.png, out.pngLen);
-  if (encoded != png::Result::Ok) {
+  if (png::encodeInPlace(raster.get(), pngSize, (uint32_t)w, (uint32_t)h, color, pal, out.pngLen) != png::Result::Ok) {
     LOG_ERR("PDF", "image %dx%d PNG re-encode failed, skipped", (int)wI, (int)hI);
-    if (encoded == png::Result::NoMemory) doc.noteOutOfMemory();
     return false;
   }
+  out.png = std::move(raster);
   out.width = (uint32_t)w;
   out.height = (uint32_t)h;
   return true;
