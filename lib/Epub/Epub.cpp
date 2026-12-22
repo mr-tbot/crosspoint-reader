@@ -25,10 +25,11 @@
 #include "Epub/parsers/TocNavParser.h"
 #include "Epub/parsers/TocNcxParser.h"
 
-namespace {
-std::string pathOnlyCachePath(const std::string& filepath, const std::string& cacheDir) {
+std::string Epub::pathOnlyCachePath(const std::string& filepath, const std::string& cacheDir) {
   return cacheDir + "/epub_" + std::to_string(std::hash<std::string>{}(filepath));
 }
+
+namespace {
 
 // The TXT/MD converter always runs to the end and reports a short write as an error. After an allowed
 // early stop, this drops the rest instead.

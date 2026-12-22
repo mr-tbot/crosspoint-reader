@@ -31,6 +31,7 @@ class MobiParser {
     BadHeader,
     Decompress,
     Oom,
+    ReadFailed,  // the card returned an error
   };
 
   explicit MobiParser(std::string path);
@@ -58,15 +59,17 @@ class MobiParser {
   uint32_t readRawText(uint8_t* dst, uint32_t dstLen, const ConvertProgress& progress, bool* cancelled);
 
   // Image records: index is the 1-based "recindex" attribute value used in
-  // MOBI HTML. Returns record bytes (JPEG/PNG/GIF/BMP as stored) or empty.
+  // MOBI HTML. Fills out with the record bytes (JPEG/PNG/GIF/BMP as stored), or leaves
+  // it empty when there is no such record or it is not an image. False on a read error.
   uint16_t imageCount() const;
-  std::vector<uint8_t> readImage(uint16_t recindex);
+  bool readImage(uint16_t recindex, std::vector<uint8_t>& out);
   // EXTH 201 cover offset (relative recindex), -1 if none.
   int32_t coverRecindex() const { return coverOffset; }
 
  private:
   bool readRecordOffsets();
-  bool readRecord(uint16_t index, std::vector<uint8_t>& out);
+  // Reads at most maxLen bytes of the record.
+  bool readRecord(uint16_t index, std::vector<uint8_t>& out, uint32_t maxLen = UINT32_MAX);
   bool parseRecord0();
   bool parseHuffCdic();
   uint32_t trimTrailingEntries(const uint8_t* rec, uint32_t len) const;

@@ -1,10 +1,26 @@
 #include "KOReaderDocumentId.h"
 
+#include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <MD5Builder.h>
 
 namespace {
+// A MOBI or PDF book is read through an EPUB converted on the device (lib/BookConvert), and
+// its synced position is an XPath into that EPUB, which KOReader reading the same file
+// natively cannot use. Its id is therefore one no native reader computes for the file: the
+// MD5 of this prefix followed by the file's usual id. Every CrossPoint computes the same one.
+constexpr char CONVERTED_BOOK_ID_PREFIX[] = "crosspoint-converted-epub:";
+
+std::string forReadingFormat(const std::string& filePath, const std::string& id) {
+  if (id.empty() || !FsHelpers::hasConvertibleBookExtension(filePath)) return id;
+  MD5Builder md5;
+  md5.begin();
+  md5.add((std::string(CONVERTED_BOOK_ID_PREFIX) + id).c_str());
+  md5.calculate();
+  return md5.toString().c_str();
+}
+
 // Extract filename from path (everything after last '/')
 std::string getFilename(const std::string& path) {
   const size_t pos = path.rfind('/');
@@ -26,7 +42,7 @@ std::string KOReaderDocumentId::calculateFromFilename(const std::string& filePat
   md5.add(filename.c_str());
   md5.calculate();
 
-  std::string result = md5.toString().c_str();
+  std::string result = forReadingFormat(filePath, md5.toString().c_str());
   LOG_DBG("KODoc", "Filename hash: %s (from '%s')", result.c_str(), filename.c_str());
   return result;
 }
@@ -90,7 +106,7 @@ std::string KOReaderDocumentId::calculate(const std::string& filePath) {
 
   // Calculate final hash
   md5.calculate();
-  std::string result = md5.toString().c_str();
+  std::string result = forReadingFormat(filePath, md5.toString().c_str());
 
   LOG_DBG("KODoc", "Hash calculated: %s (from %zu bytes)", result.c_str(), totalBytesRead);
 

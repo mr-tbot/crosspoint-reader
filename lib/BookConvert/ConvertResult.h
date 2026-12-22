@@ -10,6 +10,7 @@ enum class ConvertResult : uint8_t {
   NoMemory,     // a whole-book buffer did not fit
   Unsupported,  // not a readable MOBI/PDF, KF8-only, or nothing to extract
   WriteFailed,  // SD write failed
+  ReadFailed,   // SD read failed
 };
 
 // Reports conversion progress (0-100). Returning false cancels the conversion.

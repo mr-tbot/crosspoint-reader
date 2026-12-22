@@ -6,7 +6,9 @@
 namespace {
 
 constexpr int MAX_DEPTH = 24;            // nested array/dict guard
-constexpr size_t MAX_STRING = 1u << 20;  // 1MB string cap
+// String bytes in one top-level parse, all strings together. Real strings are a few KB at
+// most; std::string growth aborts on OOM, so longer ones fail the parse instead.
+constexpr size_t MAX_STRING_BYTES_PER_PARSE = 256 * 1024;
 constexpr size_t MAX_NAME = 512;
 constexpr size_t MAX_ARRAY = 16384;
 // Objects in one top-level parse (nested elements included): each costs ~80 bytes, and
@@ -186,7 +188,10 @@ bool PdfLexer::parseLiteralString(PdfObj& out) {
       depth++;
       out.str += '(';
     } else if (c == ')') {
-      if (--depth == 0) return true;
+      if (--depth == 0) {
+        stringBytesLeft -= out.str.size();
+        return true;
+      }
       out.str += ')';
     } else if (c == '\r') {  // EOL inside string records as \n
       out.str += '\n';
@@ -194,7 +199,7 @@ bool PdfLexer::parseLiteralString(PdfObj& out) {
     } else {
       out.str += (char)c;
     }
-    if (out.str.size() > MAX_STRING) return false;
+    if (out.str.size() > stringBytesLeft) return false;
   }
   hitEnd = true;
   return false;
@@ -209,6 +214,8 @@ bool PdfLexer::parseHexString(PdfObj& out) {
     const uint8_t c = b[p++];
     if (c == '>') {
       if (hi >= 0) out.str += (char)(hi << 4);  // odd count: pad with 0
+      if (out.str.size() > stringBytesLeft) return false;
+      stringBytesLeft -= out.str.size();
       return true;
     }
     if (isWs(c)) continue;
@@ -220,7 +227,7 @@ bool PdfLexer::parseHexString(PdfObj& out) {
       out.str += (char)((hi << 4) | v);
       hi = -1;
     }
-    if (out.str.size() > MAX_STRING) return false;
+    if (out.str.size() > stringBytesLeft) return false;
   }
   hitEnd = true;
   return false;
@@ -274,9 +281,14 @@ bool PdfLexer::parseDict(PdfObj& out, int depth) {
 
 size_t PdfLexer::lastObjectCount() const { return MAX_OBJECTS_PER_PARSE - objectsLeft; }
 
+size_t PdfLexer::lastStringBytes() const { return MAX_STRING_BYTES_PER_PARSE - stringBytesLeft; }
+
 bool PdfLexer::parseObject(PdfObj& out, int depth) {
   if (depth > MAX_DEPTH) return false;
-  if (depth == 0) objectsLeft = MAX_OBJECTS_PER_PARSE;
+  if (depth == 0) {
+    objectsLeft = MAX_OBJECTS_PER_PARSE;
+    stringBytesLeft = MAX_STRING_BYTES_PER_PARSE;
+  }
   if (objectsLeft == 0) return false;
   objectsLeft--;
   skipWs();

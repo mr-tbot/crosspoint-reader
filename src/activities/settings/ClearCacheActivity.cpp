@@ -116,6 +116,10 @@ void ClearCacheActivity::clearCache() {
         LOG_ERR("CLEAR_CACHE", "Failed to remove: %s", fullPath.c_str());
         failedCount++;
       }
+    } else if (!file.isDirectory() && isBookCacheDirectoryName(itemName.c_str()) && itemName.endsWith(".progress")) {
+      // A reading position a cancelled MOBI/PDF conversion left beside its folder.
+      file.close();
+      Storage.remove(("/.crosspoint/" + itemName).c_str());
     } else {
       file.close();
     }

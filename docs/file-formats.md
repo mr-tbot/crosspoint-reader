@@ -96,10 +96,9 @@ read through an EPUB that `lib/BookConvert` writes into the book's own cache
 folder, the one `Epub::findCachePath()` picks for the source file.
 The reader opens `converted.epub` for content; every other cache file
 (`book.bin`, `progress.bin`, sections, covers) and all book state outside the
-cache (bookmarks, recents, library index, sync document id) belong to the source
-file's path.
+cache (bookmarks, recents, library index) belong to the source file's path.
 
-`converted.tag` records which conversion `converted.epub` is (16 bytes,
+`converted.tag` records which conversion `converted.epub` is (20 bytes,
 little-endian `uint32` fields):
 
 | Field | Meaning |
@@ -108,12 +107,39 @@ little-endian `uint32` fields):
 | `converter` | `'M' << 24 \| MobiToEpub::VERSION` or `'P' << 24 \| PdfToEpub::VERSION` |
 | `size` | source file size in bytes |
 | `fingerprint` | CRC-32 of the size and 32 evenly spaced 8 KB windows of the source |
+| `chapters` | spine items in `converted.epub` |
 
-When the tag is missing or differs (a new converter version, or the same path,
-size and date with different content), the folder is cleared except
-`progress.bin` and the book is converted again. The EPUB is written as
-`converted.epub.tmp` and renamed only when complete, so a failed or cancelled
-conversion leaves no `converted.epub`.
+When the tag is missing or differs, the folder is cleared and the book is
+converted again. If only `converter` differs (a firmware with a new converter),
+`progress.bin` is kept: unchanged when the chapter count is the same, otherwise
+reduced to the chapter at the same relative place, page 0 (the end of the book
+stays the end). If `size` or `fingerprint` differs (a different book at the same
+path, size and date), the position goes too. A folder with `converted.epub` but
+no tag (the tag could not be written) keeps its position, without rescaling it.
+The EPUB is written as `converted.epub.tmp` and renamed only when complete. A
+conversion that is cancelled, hits a read or write error, or runs out of memory
+leaves no `converted.epub` and no tag, so the next open converts again; what is
+converted never depends on the free memory, only on the source file and the
+converter version.
+
+While a kept position waits for its new conversion it is also stored beside the
+folder, in `<folder>.progress`: a tag (identity of the source, chapter count of
+the EPUB the position was taken in) followed by the `progress.bin` bytes. The
+file is removed only once the new conversion has finished, so a conversion that
+is cancelled (Back, Home, a sleep press of Power), fails, or loses power while
+the folder is cleared is redone on the next open with the position still known.
+Clear cache removes these files too. A bare `progress.bin` copy there (from an
+earlier firmware) belongs to the folder's own book.
+
+### Sync document id
+
+Synced positions of a converted book are KOReader XPaths into `converted.epub`,
+not page numbers or positions in the source file. So that KOReader opening the
+same PDF or MOBI natively never receives them, a converted book syncs under its
+own document id: the MD5 of `crosspoint-converted-epub:` followed by the id
+KOReader would compute for the file (binary or file name method, as set).
+Devices running the same converter version share positions exactly; KOReader
+reading the file natively keeps its own record and does not see them.
 
 ## `section.bin`
 

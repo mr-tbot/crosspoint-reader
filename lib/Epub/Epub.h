@@ -63,6 +63,9 @@ class Epub {
   CssParser::ParseResult parseCssFiles(CssParser::CacheStatus existingCacheStatus) const;
 
  public:
+  // The path part of every cache key of filepath (older firmware used it alone); full keys
+  // append "_<size>_<modification time>".
+  static std::string pathOnlyCachePath(const std::string& filepath, const std::string& cacheDir);
   // Computes the cache key only; never creates or moves a cache folder.
   // identityRead reports whether the size and date came from the book.
   static std::string makeCachePath(const std::string& filepath, const std::string& cacheDir,
