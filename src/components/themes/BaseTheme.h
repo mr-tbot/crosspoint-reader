@@ -6,9 +6,11 @@
 #include <string>
 #include <vector>
 
-#include <BoardConfig.h>
-
 #include "components/UiDensity.h"
+
+#if CROSSPOINT_SMALL_PANEL
+#include <BoardConfig.h>  // homeTileCap(); host tests build this header without it
+#endif
 
 class Bitmap;
 class GfxRenderer;
