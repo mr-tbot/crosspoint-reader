@@ -68,6 +68,11 @@
 #include "util/BookmarkUtil.h"
 #include "util/ButtonNavigator.h"
 #include "util/ScreenshotUtil.h"
+#if CROSSPOINT_BOOK_CONVERSION
+#include <BookConvert.h>
+
+#include "util/TaskWatchdog.h"
+#endif
 
 namespace {
 // The X4 Pro and X4 Classic carry the X4's panel but sit outside isXteinkDevice()
@@ -269,12 +274,87 @@ EpubReaderActivity::~EpubReaderActivity() {
   }
 }
 
+#if CROSSPOINT_BOOK_CONVERSION
+namespace {
+struct ConversionUi {
+  const GfxRenderer& renderer;
+  MappedInputManager& input;
+  Rect popup{};
+  bool shown = false;
+  int drawnPercent = -5;
+};
+
+// Runs inside onEnter() while a MOBI/PDF converts: yields to other tasks, feeds the
+// watchdog, keeps the progress popup current and lets Back or Home cancel. The popup
+// appears only when a conversion actually starts.
+bool onConversionProgress(void* ctx, const int percent) {
+  auto& ui = *static_cast<ConversionUi*>(ctx);
+  vTaskDelay(1);
+  resetTaskWatchdogIfSubscribed();
+  if (!ui.shown) {
+    ui.shown = true;
+    ui.popup = GUI.drawPopup(ui.renderer, tr(STR_CONVERTING));
+  }
+  if (percent >= ui.drawnPercent + 5) {
+    ui.drawnPercent = percent;
+    GUI.fillPopupProgress(ui.renderer, ui.popup, percent);
+  }
+  ui.input.update(true);
+  // Polls between pages or chunks can miss a whole short press, so a held Back counts
+  // too. Its release is consumed here so it does not reach the screen the reader returns to.
+  if (ui.input.isPressed(MappedInputManager::Button::Back)) {
+    while (ui.input.isPressed(MappedInputManager::Button::Back)) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+      resetTaskWatchdogIfSubscribed();
+      ui.input.update(true);
+    }
+    return false;
+  }
+  return !ui.input.wasReleased(MappedInputManager::Button::Back) && !ui.input.wasHomeGesture();
+}
+
+StrId conversionFailureMessage(const ConvertResult result) {
+  switch (result) {
+    case ConvertResult::Drm:
+      return StrId::STR_DRM_PROTECTED_FILE;
+    case ConvertResult::NoMemory:
+      return StrId::STR_MEMORY_ERROR;
+    case ConvertResult::WriteFailed:
+      return StrId::STR_SD_WRITE_FAILED;
+    default:
+      return StrId::STR_CONVERSION_FAILED;
+  }
+}
+}  // namespace
+#endif
+
 bool EpubReaderActivity::loadBook() {
   auto loadedEpub = makeUniqueNoThrow<Epub>(bookPath, "/.crosspoint");
   if (!loadedEpub) {
     LOG_ERR("ERS", "Failed to allocate EPUB object");
     return false;
   }
+
+#if CROSSPOINT_BOOK_CONVERSION
+  // The source keeps its path (bookPath) as the book's identity; only the content is read
+  // from the converted EPUB in its cache folder.
+  if (FsHelpers::hasConvertibleBookExtension(bookPath)) {
+    ConversionUi ui{renderer, mappedInput};
+    ConvertResult result;
+    {
+      // Conversion makes many small allocations that would otherwise drain internal RAM.
+      const HalMemory::PreferPsramScope preferPsram;
+      result = bookconvert::ensure(bookPath, loadedEpub->getCachePath(), loadedEpub->getArchivePath(),
+                                   {&onConversionProgress, &ui});
+    }
+    if (ui.shown) disableFastInitialRefresh();
+    if (result != ConvertResult::Ok) {
+      LOG_ERR("ERS", "Conversion ended with %d: %s", static_cast<int>(result), bookPath.c_str());
+      if (result != ConvertResult::Cancelled) conversionFailure = conversionFailureMessage(result);
+      return false;
+    }
+  }
+#endif
 
   const bool uncached = !Storage.exists((loadedEpub->getCachePath() + "/book.bin").c_str());
   if (uncached) {
@@ -1666,6 +1746,14 @@ bool EpubReaderActivity::skipPages(int amount) {
 // instead of silently falling back to the previous screen. Exact error
 // strings are set by openProtectedBook (ContentProtection.cpp).
 bool EpubReaderActivity::handleLoadFailure() {
+#if CROSSPOINT_BOOK_CONVERSION
+  if (conversionFailure) {
+    const char* ok[1] = {I18N.get(StrId::STR_OK_BUTTON)};
+    loadFailurePopup.showMessage("", I18N.get(*conversionFailure), ok, 1, 0, [this](int) { finish(); });
+    requestUpdate();
+    return true;
+  }
+#endif
   if (loadProtectionError.empty()) return false;
   const std::string& perr = loadProtectionError;
   StrId msg = StrId::STR_DRM_PROTECTED_FILE;

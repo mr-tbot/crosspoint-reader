@@ -93,6 +93,7 @@ std::string Epub::findCachePath(const std::string& filepath, const std::string& 
 
 Epub::Epub(std::string filepath, const std::string& cacheDir) : filepath(std::move(filepath)) {
   cachePath = findCachePath(this->filepath, cacheDir);
+  if (FsHelpers::hasConvertibleBookExtension(this->filepath)) archivePath = cachePath + "/converted.epub";
 }
 
 bool Epub::findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip) const {
@@ -329,7 +330,7 @@ bool Epub::parseTocNavFile(ZipFile* sharedZip) const {
 
 void Epub::discoverCssFilesFromZip(ZipFile* sharedZip) {
   const std::string& opfDir = contentBasePath;
-  ZipFile localZip(filepath);
+  ZipFile localZip(getArchivePath());
   auto& zf = sharedZip ? *sharedZip : localZip;
 
   if (!zf.enumerateFilePaths([&](std::string_view filePath) {
@@ -391,23 +392,24 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
     std::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
               [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.pathHash < rhs.pathHash; });
 
-    ZipFile(filepath).enumerateFileEntries([&](std::string_view entryPath, uint32_t crc32, uint32_t compressedSize) {
-      if (!FsHelpers::hasCssExtension(entryPath)) {
-        return;
-      }
+    ZipFile(getArchivePath())
+        .enumerateFileEntries([&](std::string_view entryPath, uint32_t crc32, uint32_t compressedSize) {
+          if (!FsHelpers::hasCssExtension(entryPath)) {
+            return;
+          }
 
-      const uint64_t pathHash = fnv1a::hash64(entryPath.data(), entryPath.size());
-      auto* match = std::lower_bound(
-          dedupEntries.get(), dedupEntries.get() + cssFiles.size(), pathHash,
-          [](const CssDedupEntry& candidate, const uint64_t hash) { return candidate.pathHash < hash; });
-      for (const auto* end = dedupEntries.get() + cssFiles.size(); match != end && match->pathHash == pathHash;
-           match++) {
-        if (entryPath == cssFiles[match->cssIndex]) {
-          match->contentKey = (static_cast<uint64_t>(crc32) << 32) | compressedSize;
-          break;
-        }
-      }
-    });
+          const uint64_t pathHash = fnv1a::hash64(entryPath.data(), entryPath.size());
+          auto* match = std::lower_bound(
+              dedupEntries.get(), dedupEntries.get() + cssFiles.size(), pathHash,
+              [](const CssDedupEntry& candidate, const uint64_t hash) { return candidate.pathHash < hash; });
+          for (const auto* end = dedupEntries.get() + cssFiles.size(); match != end && match->pathHash == pathHash;
+               match++) {
+            if (entryPath == cssFiles[match->cssIndex]) {
+              match->contentKey = (static_cast<uint64_t>(crc32) << 32) | compressedSize;
+              break;
+            }
+          }
+        });
     std::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
               [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.cssIndex < rhs.cssIndex; });
   } else if (cssFiles.size() > 1) {
@@ -538,7 +540,7 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
 // user-presentable reason.
 bool Epub::openProtection() {
   std::string err;
-  decryptor = freeink::content::openProtectedBook(filepath, err);
+  decryptor = freeink::content::openProtectedBook(getArchivePath(), err);
   if (!err.empty()) {
     LOG_ERR("EBP", "protected content unavailable: %s", err.c_str());
     protectionError = err;
@@ -628,6 +630,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     // resident pins tens of KB for the whole reading session (more on warm resume into
     // an already-cached chapter, where createSectionFile never runs to clear it).
     cssParser->clear();
+    useFileNameWhenUntitled();
     LOG_DBG("EBP", "Loaded ePub: %s", filepath.c_str());
     return true;
   }
@@ -655,7 +658,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
 
   // Keep size lookups and reads on the same open archive. Protected
   // entries still go through the content decryptor.
-  ZipFile zip(filepath);
+  ZipFile zip(getArchivePath());
   ZipFile* sharedZip = !decryptor && zip.open() ? &zip : nullptr;
 
   // OPF Pass
@@ -717,7 +720,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
 
   // Build final book.bin
   const uint32_t buildStart = millis();
-  if (!bookMetadataCache->buildBookBin(filepath, bookMetadata)) {
+  if (!bookMetadataCache->buildBookBin(getArchivePath(), bookMetadata)) {
     LOG_ERR("EBP", "Could not update mappings and sizes");
     return false;
   }
@@ -743,8 +746,15 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     return false;
   }
 
+  useFileNameWhenUntitled();
   LOG_DBG("EBP", "Loaded ePub: %s", filepath.c_str());
   return true;
+}
+
+void Epub::useFileNameWhenUntitled() {
+  // Not stored in book.bin, so the title follows a rename of the source file.
+  if (archivePath.empty() || !bookMetadataCache->coreMetadata.title.empty()) return;
+  bookMetadataCache->coreMetadata.title = utf8ComposeNfc(FsHelpers::getFileNameWithoutExtension(filepath));
 }
 
 bool Epub::loadMetadata(std::string& title, std::string& author) {
@@ -767,7 +777,7 @@ bool Epub::loadMetadata(std::string& title, std::string& author) {
   }
   metadataCache.reset();
 
-  ZipFile zip(filepath);
+  ZipFile zip(getArchivePath());
   if (!zip.open()) {
     LOG_DBG("EBP", "Could not open ePub for package metadata: %s", filepath.c_str());
     return false;
@@ -786,7 +796,7 @@ bool Epub::loadMetadata(std::string& title, std::string& author) {
 bool Epub::loadSyncMetadata(SyncMetadata& metadata) {
   metadata = {};
 
-  ZipFile zip(filepath);
+  ZipFile zip(getArchivePath());
   if (!zip.open()) {
     LOG_DBG("EBP", "Could not open ePub for sync metadata: %s", filepath.c_str());
     return false;
@@ -848,6 +858,8 @@ void Epub::setupCacheDir() const {
 const std::string& Epub::getCachePath() const { return cachePath; }
 
 const std::string& Epub::getPath() const { return filepath; }
+
+const std::string& Epub::getArchivePath() const { return archivePath.empty() ? filepath : archivePath; }
 
 const std::string& Epub::getTitle() const {
   static std::string blank;
@@ -995,7 +1007,7 @@ bool Epub::generateThumbBmpFromSource(int height) {
   }
   // Parser input and metadata outlive parsing but exceed the small task stack budget.
   auto metadata = makeUniqueNoThrow<BookMetadataCache::BookMetadata>();
-  auto zip = makeUniqueNoThrow<ZipFile>(filepath);
+  auto zip = makeUniqueNoThrow<ZipFile>(getArchivePath());
   if (!metadata || !zip) {
     LOG_ERR("EBP", "OOM: cover metadata");
     return false;
@@ -1083,7 +1095,7 @@ uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size
     return content;
   }
 
-  const auto content = ZipFile(filepath).readFileToMemory(path.c_str(), size, trailingNullByte);
+  const auto content = ZipFile(getArchivePath()).readFileToMemory(path.c_str(), size, trailingNullByte);
   if (!content) {
     LOG_DBG("EBP", "Failed to read item %s", path.c_str());
     return nullptr;
@@ -1124,7 +1136,7 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
     return true;
   }
 
-  return ZipFile(filepath).readFileToStream(path.c_str(), out, chunkSize, allowEarlyStop);
+  return ZipFile(getArchivePath()).readFileToStream(path.c_str(), out, chunkSize, allowEarlyStop);
 }
 
 bool Epub::extractItemToFile(const std::string& itemHref, const std::string& destPath) const {
@@ -1153,7 +1165,7 @@ bool Epub::getItemSize(const std::string& itemHref, size_t* size) const {
     return false;
   }
   const std::string path = FsHelpers::normalisePath(itemHref);
-  return ZipFile(filepath).getInflatedFileSize(path.c_str(), size);
+  return ZipFile(getArchivePath()).getInflatedFileSize(path.c_str(), size);
 }
 
 int Epub::getSpineItemsCount() const {

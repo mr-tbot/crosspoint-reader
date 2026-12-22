@@ -1089,8 +1089,7 @@ bool isLibraryBookFile(const std::string_view path) {
     if (slash == std::string_view::npos) break;
     start = slash + 1;
   }
-  return FsHelpers::checkFileExtension(path, ".epub") || FsHelpers::checkFileExtension(path, ".txt") ||
-         FsHelpers::checkFileExtension(path, ".md") || FsHelpers::hasXtcExtension(path);
+  return FsHelpers::hasReflowableBookExtension(path) || FsHelpers::hasXtcExtension(path);
 }
 
 bool markLibraryIndexDirty() {
