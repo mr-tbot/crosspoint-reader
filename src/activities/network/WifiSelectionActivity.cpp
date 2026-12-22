@@ -781,8 +781,9 @@ void WifiSelectionActivity::render(RenderLock&&) {
   // drawHeader self-insets by the board's viewable margins, so it takes the
   // full-width rect at metrics.topPadding that every other caller uses; the
   // safe-area `screen` would inset it twice.
+  // A 240 px header holds the title or the count, not both: the list shows the networks anyway.
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
-                 tr(STR_WIFI_NETWORKS), countStr);
+                 tr(STR_WIFI_NETWORKS), CROSSPOINT_SMALL_PANEL ? nullptr : countStr);
   GUI.drawSubHeader(renderer,
                     Rect{screen.x, metrics.topPadding + metrics.headerHeight, screen.width, metrics.tabBarHeight},
                     cachedMacAddress.c_str());

@@ -9,7 +9,10 @@ class GfxRenderer;
 namespace Lyra3CoversMetrics {
 constexpr ThemeMetrics values = [] {
   ThemeMetrics v = LyraMetrics::values;
-  v.homeCoverTileHeight = 300;
+  // LyraMetrics::values is already scaled; the small panels' cap applies again.
+  const int tile = scaledDim(300) < homeTileCap(v) ? scaledDim(300) : homeTileCap(v);
+  v.homeCoverHeight += tile - v.homeCoverTileHeight;
+  v.homeCoverTileHeight = tile;
   v.homeRecentBooksCount = 3;
   return v;
 }();

@@ -6,6 +6,10 @@
 #include <string>
 #include <vector>
 
+#include <BoardConfig.h>
+
+#include "components/UiDensity.h"
+
 class Bitmap;
 class GfxRenderer;
 struct RecentBook;
@@ -123,6 +127,77 @@ struct ThemeMetrics {
   int capsuleRadius;
 };
 
+// Tallest home tile that still leaves room for five home menu rows (the four
+// fixed entries plus OPDS or Plugins) on the board's portrait screen. Only the
+// small panels need it; elsewhere the theme's tile always fits.
+constexpr int homeTileCap(const ThemeMetrics& m) {
+#if CROSSPOINT_SMALL_PANEL
+  constexpr int portraitHeight = BoardConfig::DEFAULT_DEVICE.displayWidth;  // landscape framebuffer
+  return portraitHeight - m.homeTopPadding - m.homeMenuTopOffset - 5 * (m.menuRowHeight + m.menuSpacing);
+#else
+  return m.homeCoverTileHeight;
+#endif
+}
+
+// Each theme's constexpr metric set goes through this, so theme drawing code that
+// reads the sets directly scales with the board (see UiDensity.h). Percentages,
+// counts, flags, line thicknesses and the full-stadium radius 255 stay as they are.
+constexpr ThemeMetrics scaledMetrics(ThemeMetrics m) {
+  for (int* v : {&m.batteryWidth,
+                 &m.batteryHeight,
+                 &m.topPadding,
+                 &m.batteryBarHeight,
+                 &m.headerHeight,
+                 &m.verticalSpacing,
+                 &m.previewPadding,
+                 &m.contentSidePadding,
+                 &m.listRowGap,
+                 &m.listRowRadius,
+                 &m.listInset,
+                 &m.listSidePadding,
+                 &m.headerSidePadding,
+                 &m.headerUnderlineSize,
+                 &m.menuSpacing,
+                 &m.tabSpacing,
+                 &m.scrollBarRightOffset,
+                 &m.homeTopPadding,
+                 &m.homeCoverHeight,
+                 &m.homeCoverTileHeight,
+                 &m.homeMenuTopOffset,
+                 &m.buttonHintsHeight,
+                 &m.sideButtonHintsWidth,
+                 &m.progressBarHeight,
+                 &m.statusBarHorizontalMargin,
+                 &m.statusBarVerticalMargin,
+                 &m.keyboardKeySpacing,
+                 &m.keyboardVerticalOffset,
+                 &m.popupMarginX,
+                 &m.popupMarginY,
+                 &m.popupCornerRadius,
+                 &m.popupTextBaselineOffsetY,
+                 &m.optionPopupItemSpacing,
+                 &m.optionPopupInnerPadding,
+                 &m.optionPopupSelectionVPadding,
+                 &m.optionPopupDialogSideMargin,
+                 &m.textFieldHorizontalPadding,
+                 &m.controlRadius,
+                 &m.sheetRadius}) {
+    *v = scaledDim(*v);
+  }
+  for (int* v : {&m.listRowHeight, &m.menuRowHeight, &m.tabBarHeight, &m.coverGridTabBarHeight,
+                 &m.keyboardKeyHeight}) {
+    *v = scaledTouchDim(*v);
+  }
+  if (m.capsuleRadius != 255) m.capsuleRadius = scaledDim(m.capsuleRadius);
+  const int tileCap = homeTileCap(m);
+  if (m.homeCoverTileHeight > tileCap) {
+    // Keep the theme's margin between the tile and the cover inside it.
+    m.homeCoverHeight -= m.homeCoverTileHeight - tileCap;
+    m.homeCoverTileHeight = tileCap;
+  }
+  return m;
+}
+
 enum UIIcon {
   None = 0,
   Folder,
@@ -146,7 +221,7 @@ enum UIIcon {
 // Additional themes can inherit from this and override methods as needed
 
 namespace BaseMetrics {
-constexpr ThemeMetrics values = {.batteryWidth = 15,
+constexpr ThemeMetrics values = scaledMetrics({.batteryWidth = 15,
                                  .batteryHeight = 12,
                                  .topPadding = 5,
                                  .batteryBarHeight = 20,
@@ -213,7 +288,7 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .textFieldLineEndOffset = 0,
                                  .controlRadius = 0,
                                  .sheetRadius = 0,
-                                 .capsuleRadius = 0};
+                                 .capsuleRadius = 0});
 }
 
 class BaseTheme {
@@ -271,9 +346,9 @@ class BaseTheme {
                                       freeink::ui::HeaderProps& props);
   // Shared clock/battery positioning copied from Lyra (all themes),
   // without changing the header or content height.
-  static constexpr int HEADER_STATUS_TOP = 10;
+  static constexpr int HEADER_STATUS_TOP = scaledDim(10);
   static constexpr int HEADER_STATUS_HEIGHT = 20;
-  static constexpr int HEADER_STATUS_EDGE_INSET = 22;
+  static constexpr int HEADER_STATUS_EDGE_INSET = scaledDim(22);
   static int headerStatusInset();
   virtual void drawSubHeader(const GfxRenderer& renderer, Rect rect, const char* label,
                              const char* rightLabel = nullptr) const;

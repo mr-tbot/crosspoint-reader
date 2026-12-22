@@ -77,7 +77,8 @@ LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManag
     : UiTabListActivity("Library", renderer, mappedInput, true) {
   // Three short tab labels: a full-slot pill would stretch across a third of
   // the screen, so cap it at the label plus padding (slots stay put).
-  tabPillMaxPad = 16;
+  // On the small panels a slot is about 70 px wide, so the padding goes too.
+  tabPillMaxPad = CROSSPOINT_SMALL_PANEL ? 4 : 16;
 }
 
 void LibraryListActivity::onEnter() {

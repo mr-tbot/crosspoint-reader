@@ -14,6 +14,12 @@ inline freeink::ui::ThemeTokens uiThemeTokens(const freeink::ui::GfxRendererTarg
   const ThemeMetrics& metrics = UITheme::getInstance().getMetrics();
 
   fui::ThemeTokens tokens = fui::themeTokensForLineHeight(target.lineHeight(fui::GfxRendererTarget::FONT_BODY));
+  // Touch targets (and with them the list rows on touch boards) follow the UI
+  // density, like the theme metrics; unchanged at density 1.0.
+  tokens.minTouchSize = static_cast<int16_t>(scaledTouchDim(tokens.minTouchSize));
+  tokens.listTouchMinRowHeight = static_cast<int16_t>(scaledTouchDim(tokens.listTouchMinRowHeight));
+  tokens.listTouchRowPaddingY = static_cast<int16_t>(scaledDim(tokens.listTouchRowPaddingY));
+  tokens.listTouchRowGap = static_cast<int16_t>(scaledDim(tokens.listTouchRowGap));
   // Button-device lists retain the theme's preferred density. The SDK still
   // grows individual rows for wrapping, subtitles and icons.
   if (!BoardConfig::hasTouch()) tokens.listMinRowHeight = static_cast<int16_t>(metrics.listRowHeight);
@@ -44,4 +50,12 @@ inline freeink::ui::ThemeTokens uiThemeTokens(const freeink::ui::GfxRendererTarg
   tokens.capsuleRadius = static_cast<uint8_t>(metrics.capsuleRadius);
   tokens.bodyText.bold = metrics.listTitleBold;
   return tokens;
+}
+
+// The device context FreeInkUI frames lay out against, with its minimum touch
+// size scaled like the theme tokens (FreeInkApp takes the larger of the two).
+inline freeink::ui::DeviceContext uiDeviceContext(const freeink::ui::GfxRendererTarget& target) {
+  freeink::ui::DeviceContext device = target.deviceContext();
+  device.minTouchSize = static_cast<int16_t>(scaledTouchDim(device.minTouchSize));
+  return device;
 }

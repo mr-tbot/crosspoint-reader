@@ -11,7 +11,7 @@
 namespace fui = freeink::ui;
 
 namespace {
-constexpr int16_t TOUCH_TAB_BAR_HEIGHT = 50;
+constexpr int16_t TOUCH_TAB_BAR_HEIGHT = scaledTouchDim(50);
 }
 
 UiTabListActivity::UiTabListActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -129,11 +129,16 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
     tabProps.contentInset = fui::Insets{2, 0, 2, 0};
   } else {
     tabProps.text = screen.theme().smallText;
+#if CROSSPOINT_SMALL_PANEL
+    // Four tabs share 240 px: labels take the 6 pt status face (FONT_LABEL).
+    tabProps.text.font = fui::GfxRendererTarget::FONT_LABEL;
+#endif
     tabProps.gap = static_cast<int16_t>(metrics.tabSpacing);
     // Unfocused state: no bottom inset, so the pill (and the 2px selected
     // underline drawn along its bottom edge) reaches the band's 1px divider —
     // legacy Lyra drew the underline sitting on that rule, not floating above.
-    tabProps.tabInset = tabsFocused ? fui::Insets{2, 4, 4, 4} : fui::Insets{2, 4, 0, 4};
+    constexpr int16_t side = scaledDim(4);  // 4 px, 2 on the small panels' narrow slots
+    tabProps.tabInset = tabsFocused ? fui::Insets{2, side, 4, side} : fui::Insets{2, side, 0, side};
     tabProps.contentInset = fui::Insets{2, 0, 2, 0};
   }
   const int16_t tabLineHeight = screen.target().lineHeight(tabProps.text.font);

@@ -6,12 +6,14 @@
 #include <I18n.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 
 #include "HapticFeedback.h"
 #include "KeyboardLayoutSet.h"
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
+#include "components/UIThemeTokens.h"
 #include "fontIds.h"
 
 namespace fui = freeink::ui;
@@ -19,16 +21,40 @@ namespace fui = freeink::ui;
 namespace {
 
 constexpr fui::ActionId ACTION_KEY = 1;
-constexpr int KEYBOARD_MIN_GAP = 6;
-constexpr int KEYBOARD_PANEL_PADDING = 4;
-constexpr int BUTTON_KEY_HEIGHT = 42;
+constexpr int KEYBOARD_MIN_GAP = scaledDim(6);
+constexpr int KEYBOARD_PANEL_PADDING = scaledDim(4);
+constexpr int BUTTON_KEY_HEIGHT = scaledTouchDim(42);
 constexpr int BUTTON_KEYBOARD_HINT_GAP = 4;
 
 int keyboardGap(const ThemeMetrics& metrics) { return std::max(metrics.keyboardKeySpacing, KEYBOARD_MIN_GAP); }
 
-int keyboardKeysHeight(const ThemeMetrics& metrics, const int rows, const bool hasTouch) {
-  const int keyHeight = hasTouch ? metrics.keyboardKeyHeight : BUTTON_KEY_HEIGHT;
-  return rows * keyHeight + (rows > 1 ? (rows - 1) * keyboardGap(metrics) : 0) + KEYBOARD_PANEL_PADDING * 2;
+int keyboardKeysHeight(const ThemeMetrics& metrics, const int rows, const bool hasTouch, const int maxHeight) {
+  const int fixed = (rows > 1 ? (rows - 1) * keyboardGap(metrics) : 0) + KEYBOARD_PANEL_PADDING * 2;
+  int keyHeight = hasTouch ? metrics.keyboardKeyHeight : BUTTON_KEY_HEIGHT;
+  // Short panels: keys shrink, down to 20 px, so the keyboard stays below the field.
+  if (rows > 0 && rows * keyHeight + fixed > maxHeight) keyHeight = std::max(20, (maxHeight - fixed) / rows);
+  return rows * keyHeight + fixed;
+}
+
+int keyboardHintGap(const ThemeMetrics& metrics, const bool hasTouch) {
+  return hasTouch ? metrics.verticalSpacing - metrics.keyboardVerticalOffset : BUTTON_KEYBOARD_HINT_GAP;
+}
+
+// Room for the keys between the first line of the text field and the bottom
+// edge. Only the small panels are short enough to need it; elsewhere the
+// keyboard keeps the theme's key height, as before.
+int keyboardMaxHeight(const GfxRenderer& renderer, const ThemeMetrics& metrics, const int hintGap) {
+#if CROSSPOINT_SMALL_PANEL
+  const int fieldBottom = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing * 5 +
+                          metrics.keyboardVerticalOffset + renderer.getLineHeight(UI_12_FONT_ID) +
+                          metrics.verticalSpacing + 4;
+  return renderer.getScreenHeight() - metrics.buttonHintsHeight - hintGap - fieldBottom;
+#else
+  (void)renderer;
+  (void)metrics;
+  (void)hintGap;
+  return INT_MAX;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -550,8 +576,8 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
   const int pageHeight = renderer.getScreenHeight();
   const int rows = currentLayout().rowCount;
   const bool hasTouch = mappedInput.hasTouch();
-  const int height = keyboardKeysHeight(metrics, rows, hasTouch);
-  const int hintGap = hasTouch ? metrics.verticalSpacing - metrics.keyboardVerticalOffset : BUTTON_KEYBOARD_HINT_GAP;
+  const int hintGap = keyboardHintGap(metrics, hasTouch);
+  const int height = keyboardKeysHeight(metrics, rows, hasTouch, keyboardMaxHeight(renderer, metrics, hintGap));
   const int y = pageHeight - metrics.buttonHintsHeight - height - hintGap;
   return fui::Rect{static_cast<int16_t>(content.x), static_cast<int16_t>(y), static_cast<int16_t>(content.width),
                    static_cast<int16_t>(hasTouch ? pageHeight - y : height)};
@@ -964,13 +990,19 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   }
 
   const fui::Rect kbRect = keyboardRect();
-  const int keysHeight = keyboardKeysHeight(metrics, currentLayout().rowCount, mappedInput.hasTouch());
+  const int keysHeight =
+      keyboardKeysHeight(metrics, currentLayout().rowCount, mappedInput.hasTouch(),
+                         keyboardMaxHeight(renderer, metrics, keyboardHintGap(metrics, mappedInput.hasTouch())));
   const fui::Rect keysRect{kbRect.x, static_cast<int16_t>(kbRect.y + (kbRect.height - keysHeight) / 2), kbRect.width,
                            static_cast<int16_t>(keysHeight)};
 
   const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
   const int underlineBottom = inputStartY + inputHeight + lineHeight + metrics.verticalSpacing + 4;
-  auto drawTip = [&](const char* tip, int y) { renderer.drawCenteredText(SMALL_FONT_ID, y, tip, true); };
+  // Narrow panels cannot fit every tip on one line; cut it rather than clip it.
+  auto drawTip = [&](const char* tip, int y) {
+    renderer.drawCenteredText(SMALL_FONT_ID, y, renderer.truncatedText(SMALL_FONT_ID, tip, content.width).c_str(),
+                              true);
+  };
 
   // Reserve the Clear Text row even when the entry is empty.
   const int tipCount = cursorMode ? 1 : urlPanel ? 3 : symbols ? 2 : 3 + (inputType == InputType::Url ? 1 : 0);
@@ -1029,7 +1061,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   fui::GfxRendererTarget target(renderer);
   target.setFont(fui::GfxRendererTarget::FONT_SMALL, SMALL_FONT_ID);
   target.setFont(fui::GfxRendererTarget::FONT_BODY, UI_12_FONT_ID);
-  const fui::DeviceContext device = target.deviceContext();
+  const fui::DeviceContext device = uiDeviceContext(target);
   const fui::InputSnapshot noInput{};
   fui::Frame<56> frame(target, device, noInput, interactions);
 
@@ -1048,6 +1080,14 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.labelText.font = layoutId == fui::KeyboardLayoutId::ArabicAr && !symbols ? fui::GfxRendererTarget::FONT_SMALL
                                                                                  : fui::GfxRendererTarget::FONT_BODY;
   props.altText.font = fui::GfxRendererTarget::FONT_SMALL;
+#if CROSSPOINT_SMALL_PANEL
+  // Key geometry tuned for 48 px keys leaves 20 px keys an ellipsis: the corner
+  // hint's padding and the digit's offset go, and labels use the small face.
+  props.altHintRightPadding = 2;
+  props.digitLabelOffsetX = 0;
+  props.labelText.font = fui::GfxRendererTarget::FONT_SMALL;
+  props.controlText = props.labelText;
+#endif
   props.gap = props.rowGap = static_cast<int16_t>(keyboardGap(metrics));
   if (urlPanel) props.uniformKeyWidth = false;  // Shortcut rows stretch independently.
   if (!mappedInput.hasTouch()) props.background = fui::Paint::none();

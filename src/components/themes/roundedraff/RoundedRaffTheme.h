@@ -5,7 +5,7 @@
 class GfxRenderer;
 
 namespace RoundedRaffMetrics {
-constexpr ThemeMetrics values = {.batteryWidth = 15,
+constexpr ThemeMetrics values = scaledMetrics({.batteryWidth = 15,
                                  .batteryHeight = 12,
                                  // Keep RoundedRaff's own title/content sizing while the firmware
                                  // places the battery and clock in Lyra's status slot.
@@ -80,7 +80,7 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .textFieldLineEndOffset = -1,
                                  .controlRadius = 18,
                                  .sheetRadius = 18,
-                                 .capsuleRadius = 255};
+                                 .capsuleRadius = 255});
 }
 
 class RoundedRaffTheme : public BaseTheme {
