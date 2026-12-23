@@ -33,12 +33,18 @@ pio run -e tdeckpro_v10-launcher           # app-only image for bmorcelli's Laun
 ```
 
 `tdeckpro_v10` uses CrossPoint's `partitions.csv` (two 0x640000 app slots) and
-flashes like any S3 board. Under Launcher, install the `firmware.bin` of
-`tdeckpro_v10-launcher` from Launcher's menu as a further app: Launcher owns the
-partition table, so that build has no self-update and uses only a `cpcache` data
-partition for the font cache (`CROSSPOINT_HOSTED_APP`). On the card it keeps its
-state in `.crosspoint`; other folders it makes only on request (`screenshots`,
-the read-books folder when that setting is on, an OPDS download folder you name).
+flashes like any S3 board **that has no Launcher**: its `firmware.factory.bin`
+carries its own bootloader, partition table and otadata from 0x0, so writing it
+to a unit with Launcher removes Launcher and every app installed under it. On a
+unit with Launcher, install only the `firmware.bin` of `tdeckpro_v10-launcher`,
+from Launcher's menu, as a further app: Launcher owns the partition table, so that
+build has no self-update, uses only a `cpcache` data partition for the font cache
+(`CROSSPOINT_HOSTED_APP`) and latches no pin in sleep (see Sleep below). Whether
+Launcher has room for its 5 MB next to the apps already installed is Launcher's
+check at install time. On the card it keeps its state in `.crosspoint`; other
+files and folders it makes only on request or after a fault (`screenshots`, the
+read-books folder when that setting is on, an OPDS download folder you name,
+`.fonts` when you install a font, `crash_report.txt` after a crash).
 It does not write to other apps' files (Launcher's `config.conf`, `ripple`,
 downloads); the file browser shows them, and deletes only what you delete. Board JSON
 `esp32-s3-devkitc1-n16r2` (quad PSRAM, `BOARD_HAS_PSRAM`) with `qio_qspi`, the
@@ -91,13 +97,17 @@ memory type that found the 8 MB on the owner's V1.0; the flash header keeps
 - **No front light** on V1.0: no light control in the control center, in
   Settings or in the web settings.
 - **Sleep.** The CST328 sleep command, then `BoardTDeckPro::prepareForSleep()`
-  (keyboard FIFO drained, key light off, unused rails driven off and held, EPD CS
-  held high; motor, LoRa CS and LoRa RST released), then the profile's SD CS
-  hold, then deep sleep with BOOT as the wake key (the vendor wakes on BOOT
-  only). Every held pin is a digital pad (GPIO22 and up), whose hold ends at the
-  wake reset, so when a wake starts Launcher, Launcher and whatever app it starts
-  next find no pin latched. CrossPoint releases the same pins again when it
-  starts.
+  (keyboard FIFO drained, key light off, motor, LoRa CS and LoRa RST released,
+  then the unused rails driven off and EPD CS high), then deep sleep with BOOT as
+  the wake key (the vendor wakes on BOOT only). On the S3 a pad hold outlasts the
+  wake reset, so the two builds differ:
+  - `tdeckpro_v10` (the board is CrossPoint's) holds those rails off, EPD CS high
+    and SD CS high through sleep; CrossPoint releases them when it starts.
+  - `tdeckpro_v10-launcher` holds nothing (`FREEINK_TDECK_PRO_SLEEP_HOLDS=0`):
+    Launcher starts on a deep-sleep wake and never releases a hold, so a latched
+    chip select would leave its screen and card dead, and a latched LoRa rail
+    would leave other apps without their radio. The rails and chip selects are
+    left to the board's own pulls in sleep; that sleep current is not measured.
 - **Display**: no gray passes in the reader; the Text anti-aliasing switch is
   hidden (device and web). Full refresh every 5 pages by default (the panel
   datasheet advises one after five partial refreshes).
@@ -144,6 +154,10 @@ Enter saves, Backspace deletes, Alt + Backspace cancels (the screen's tip line
 says so). Shift and Sym act while held; Shift pressed while Sym is held toggles
 caps lock. The on-screen keyboard stays on screen for touch typing.
 
+The keys have no `%` `^` `&` `=` `[` `]` `{` `}` `<` `>` `\` `|` `~` or `` ` ``:
+type those on the on-screen keyboard by touch: its symbols page (`&`), or the
+second symbols page behind `#+=` (all the others).
+
 ## Bench checklist, in order
 
 Serial log at 115200 on the native USB port. Each step names what to look for.
@@ -176,15 +190,19 @@ Serial log at 115200 on the native USB port. Each step names what to look for.
    average current); the cell stays cool.
 10. **Sleep and wake.** BOOT held 0.4 s draws the sleep screen and sleeps; BOOT
     held wakes it, and the first frame after wake is clean (V1.0 sleeps the panel
-    by power-off only). Touch works after wake. Measure the sleep current.
+    by power-off only). Touch works after wake. Measure the sleep current, with
+    `tdeckpro_v10` (pins held) and with the Launcher image (nothing held).
 11. **Reader.** 10 pages: a full refresh on every 5th, no dark flash, legibility
     of 6-8 pt.
 12. **Launcher.** Install the `tdeckpro_v10-launcher` image from Launcher next to
-    the two apps already there. It boots the same way; Settings > System lists no
-    firmware update entries. Put it to sleep, wake it with BOOT: Launcher's boot
-    screen draws and its card access works (no pin left latched), and CrossPoint
-    comes back. Start one of the other apps from Launcher after a CrossPoint
-    sleep: it finds its radio and card. The card's other folders (`ripple`,
+    the two apps already there (never `tdeckpro_v10`'s factory image, which
+    replaces Launcher's partition table). It boots the same way; Settings >
+    System lists no firmware update entries. Put it to sleep and wake it with
+    BOOT: Launcher's boot screen draws, its card access works, and CrossPoint
+    comes back. Sleep CrossPoint again, wake into Launcher and start one of the
+    other apps: its screen, card and radio work. If Launcher's screen stays
+    blank after a CrossPoint sleep, a pin is latched: report it, and switch the
+    board off and on to clear it. The card's other folders (`ripple`,
     `config.conf`, downloads) are untouched.
 13. **Wi-Fi and sync.** The sync test from the [Murphy M3 page](murphy-m3.md),
     with this board as one of the two devices.

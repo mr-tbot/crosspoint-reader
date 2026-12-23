@@ -84,9 +84,11 @@ Where other boards use Left and Right:
 
 Wake: hold OK until the screen changes (at least 0.4 s).
 
-The "Short power button press" setting has no effect on this board: a short
-press of OK is OK, and sleep always takes the 1.5 s hold. The earlier Murphy
-firmware ran a power action on every OK click as well; that is gone.
+This board has no "Short power button press" setting (Settings > Controls has
+no Power Button group, and the web settings do not list it): a short press of OK
+is always OK, whatever an older settings file says, and sleep always takes the
+1.5 s hold. The earlier Murphy firmware ran a power action on every OK click as
+well; that is gone.
 
 ## Bench checklist, in order
 
