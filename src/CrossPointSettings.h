@@ -469,12 +469,13 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     return (BoardConfig::isX4Pro() || BoardConfig::isEegoA4()) ? PWR_FRONTLIGHT : IGNORE;
   }
   uint16_t getPowerButtonDuration() const {
-    if (shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP) return 10;
 #if FREEINK_DEVICE_MURPHY
     // Murphy M3: the power key is also OK, the board's main select key, and a
-    // shorter hold (released) is Back (see HalGPIO), so sleep takes 1.5 s.
+    // shorter hold (released) is Back (see HalGPIO), so sleep takes 1.5 s
+    // whatever the short-press setting says (a short press there is OK).
     return 1500;
 #else
+    if (shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP) return 10;
     // EEGO A4: the hold must last 400 ms longer.
     return PowerButtonInput::LONG_PRESS_MS + (BoardConfig::isEegoA4() ? 400 : 0);
 #endif

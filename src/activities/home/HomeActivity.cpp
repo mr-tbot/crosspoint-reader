@@ -451,10 +451,21 @@ void HomeActivity::loop() {
       selectorIndex = base + idx;
       requestUpdate();
     };
+#if FREEINK_DEVICE_MURPHY
+    // No Left/Right keys: Up and Down walk the covers and then the tabs as one ring.
+    (void)bookCount;
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, [this, &cycleBand] {
+      cycleBand(0, getMenuItemCount(), -1);
+    });
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, [this, &cycleBand] {
+      cycleBand(0, getMenuItemCount(), +1);
+    });
+#else
     buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up},
                                          [&cycleBand, bookCount] { cycleBand(0, bookCount, -1); });
     buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down},
                                          [&cycleBand, bookCount] { cycleBand(0, bookCount, +1); });
+#endif
     buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this, &cycleBand] {
       const int bookCount = static_cast<int>(recentBooks.size());
       cycleBand(bookCount, getMenuItemCount() - bookCount, -1);

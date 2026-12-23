@@ -175,7 +175,12 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
     tabStyles.selected.foreground = fui::Paint::solid(fui::Color::White);
     tabStyles.selected.radius = screen.theme().listRowRadius;
   } else {
+#if CROSSPOINT_SMALL_PANEL
+    // Black-and-white panels: the underline alone, no dot pattern under the label.
+    tabStyles.selected.background = fui::Paint::none();
+#else
     tabStyles.selected.background = fui::Paint::dither(fui::Color::LightGray);
+#endif
     tabStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
     tabProps.selectedUnderline = 2;
   }
@@ -193,7 +198,9 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
                           contentTabRect.height};
   // Focused band wash is the Lyra treatment; legacy RoundedRaff keeps the
   // band plain in both states.
-  if (tabsFocused && !metrics.tabPillFullSlot) {
+  // Not on the black-and-white small panels: the wash is a dot pattern under the
+  // unselected labels there; the solid pill alone marks the focused band.
+  if (tabsFocused && !metrics.tabPillFullSlot && !CROSSPOINT_SMALL_PANEL) {
     screen.target().fill(tabRect, fui::Paint::dither(fui::Color::LightGray));
   }
   // Leave space on both sides of the tab labels and selection highlights.

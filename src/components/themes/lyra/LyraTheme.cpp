@@ -266,6 +266,11 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
     int textWidth = tileWidth - 2 * hPaddingInSelection - LyraMetrics::values.verticalSpacing - coverWidth;
 
     if (bookSelected) {
+#if CROSSPOINT_SMALL_PANEL
+      // Black-and-white panels: an outline, not the gray dot pattern under the title.
+      renderer.drawRoundedRect(tileX, tileY, tileWidth, LyraMetrics::values.homeCoverHeight + 2 * hPaddingInSelection,
+                               2, cornerRadius, true);
+#else
       // Draw selection box
       renderer.fillRoundedRect(tileX, tileY, tileWidth, hPaddingInSelection, cornerRadius, true, true, false, false,
                                Color::LightGray);
@@ -276,6 +281,7 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
                               Color::LightGray);
       renderer.fillRoundedRect(tileX, tileY + LyraMetrics::values.homeCoverHeight + hPaddingInSelection, tileWidth,
                                hPaddingInSelection, cornerRadius, false, false, true, true, Color::LightGray);
+#endif
     }
 
     auto titleLines = renderer.wrappedText(UI_12_FONT_ID, book.title.c_str(), textWidth, 3, EpdFontFamily::BOLD);
@@ -338,7 +344,12 @@ void LyraTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
     const bool selected = selectedIndex == i;
 
     if (selected) {
+#if CROSSPOINT_SMALL_PANEL
+      // Black-and-white panels: the gray is a dot pattern that eats small text; outline instead.
+      renderer.drawRoundedRect(tileRect.x, tileRect.y, tileRect.width, tileRect.height, 2, cornerRadius, true);
+#else
       renderer.fillRoundedRect(tileRect.x, tileRect.y, tileRect.width, tileRect.height, cornerRadius, Color::LightGray);
+#endif
     }
 
     std::string labelStr = buttonLabel(i);

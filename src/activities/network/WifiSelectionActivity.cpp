@@ -640,6 +640,12 @@ void WifiSelectionActivity::loop() {
     // prompt does neither. Both continue the same way.
     if (state == WifiSelectionState::SAVE_PROMPT) {
       onComplete(true);
+#if FREEINK_DEVICE_MURPHY
+    } else if (connectAfterPrompt) {
+      connectAfterPrompt = false;
+      state = WifiSelectionState::NETWORK_LIST;
+      selectNetwork(static_cast<int>(selectedNetworkIndex));
+#endif
     } else {
       startWifiScan();
     }
@@ -691,6 +697,14 @@ void WifiSelectionActivity::loop() {
 
     // Check for Confirm button to select network or rescan
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+#if FREEINK_DEVICE_MURPHY
+      // No Left key to forget with: a saved network asks first.
+      if (!networks.empty() && networks[selectedNetworkIndex].hasSavedPassword) {
+        selectedSSID = networks[selectedNetworkIndex].ssid;
+        showSavedNetworkPrompt();
+        return;
+      }
+#endif
       if (!networks.empty()) {
         selectNetwork(selectedNetworkIndex);
       } else {
@@ -903,6 +917,24 @@ void WifiSelectionActivity::showForgetPrompt() {
   state = WifiSelectionState::FORGET_PROMPT;
   requestUpdate();
 }
+
+#if FREEINK_DEVICE_MURPHY
+void WifiSelectionActivity::showSavedNetworkPrompt() {
+  // Connect (the default) or forget its saved password.
+  const char* options[] = {tr(STR_CONNECT), tr(STR_FORGET_BUTTON)};
+  connectAfterPrompt = false;
+  prompt.showMessage(selectedSSID.c_str(), nullptr, options, 2, 0, [this](const int idx) {
+    if (idx == 0) {
+      connectAfterPrompt = true;
+      return;
+    }
+    RenderLock lock(*this);
+    WIFI_STORE.removeCredential(selectedSSID);
+  });
+  state = WifiSelectionState::FORGET_PROMPT;  // same rendering; ends in a rescan unless Connect
+  requestUpdate();
+}
+#endif
 
 void WifiSelectionActivity::renderNetworkList(const Rect* screen, const ThemeMetrics* metrics) {
   renderUi();

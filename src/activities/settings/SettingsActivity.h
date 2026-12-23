@@ -44,6 +44,9 @@ enum class SettingAction {
 #if FREEINK_DEVICE_EEGO_A4
   CalibrateDisplay,
 #endif
+#if FREEINK_DEVICE_MURPHY
+  FrontlightPanel,  // the front light panel, which touch opens from the status bar
+#endif
 };
 
 struct SettingInfo {

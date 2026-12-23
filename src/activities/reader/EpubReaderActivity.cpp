@@ -2385,9 +2385,15 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
 
   // Black & White images: the page turns as plain B/W, images dither in the
   // B/W pass and text keeps its usual anti-aliasing.
-  // Black-and-white panels (Murphy M3, T-Deck Pro) have no gray passes at all:
-  // text prints in the B/W pass and images dither there.
-  const bool panelHasGray = renderer.grayscaleCapabilities().supported();
+  // The small panels (Murphy M3, T-Deck Pro) are black and white: no gray passes
+  // at all; text prints in the B/W pass and images dither there. A compile-time
+  // gate, not grayscaleCapabilities(), which also reads "none" on a gray panel
+  // in dark mode and would change the other boards there.
+#if CROSSPOINT_SMALL_PANEL
+  constexpr bool panelHasGray = false;
+#else
+  constexpr bool panelHasGray = true;
+#endif
   const bool imageGrayscale = panelHasGray && SETTINGS.imageRendering != CrossPointSettings::IMAGES_DISPLAY_BW;
   struct DitherScope {
     GfxRenderer& renderer;
@@ -3362,9 +3368,19 @@ void EpubReaderActivity::handleOverlayInput() {
     }
     const bool prev = mappedInput.wasReleased(MappedInputManager::Button::Up);
     const bool next = mappedInput.wasReleased(MappedInputManager::Button::Down);
+#if FREEINK_DEVICE_MURPHY
+    // No Left/Right keys: Up and Down move between the tools. Chapters stay on
+    // Contents and on the toolbar's touch arrows.
+    if (prev || next) {
+      focusedTool = (focusedTool + (next ? 1 : 2)) % 3;
+      panelCursorShown = true;
+      fastRedraw();
+    }
+#else
     if (prev || next) {
       gotoSpine(currentSpineIndex + (next ? 1 : -1));
     }
+#endif
     return;
   }
 

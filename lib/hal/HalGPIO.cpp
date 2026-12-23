@@ -137,12 +137,6 @@ void HalGPIO::begin() {
 #else
   _deviceType = DeviceType::X4;
 #endif
-#if FREEINK_DEVICE_MURPHY
-  // GPIO0 is both OK and power. The profile's five-key style reports a press as both
-  // at once, so every OK click was also a power click. The shared-pin style reports a
-  // click as OK and a hold as power, as on other boards that share the key.
-  BoardConfig::ACTIVE.inputStyle = BoardConfig::InputStyle::DigitalConfirmPowerHold;
-#endif
 #if FREEINK_DEVICE_TDECK_PRO_V10
   // Before touch and the SD card: parks the chip selects of the shared SPI bus, starts
   // I2C and checks the hardware revision. On another revision it drives no
@@ -210,12 +204,11 @@ void HalGPIO::update() {
 #endif
 #if FREEINK_DEVICE_MURPHY
   // OK is the board's only key besides up and down, so a hold released before the
-  // sleep hold is Back. The hold that woke the board does not count: the key must
-  // have been seen up before the press.
-  sharedKeyBack = sharedKeyHold && inputMgr.wasReleased(BTN_POWER);
-  if (inputMgr.wasReleased(BTN_POWER)) sharedKeyHold = false;
-  if (inputMgr.wasPressed(BTN_POWER)) sharedKeyHold = sharedKeySeenUp;
-  if (!inputMgr.isPowerButtonPhysicallyPressed()) sharedKeySeenUp = true;
+  // sleep hold is Back (SharedKeyBack).
+  sharedKeyBack = sharedKey.update(inputMgr.wasPressed(BTN_POWER), inputMgr.wasReleased(BTN_POWER),
+                                   inputMgr.wasPressed(BTN_UP) || inputMgr.wasPressed(BTN_DOWN),
+                                   inputMgr.isPressed(BTN_UP) || inputMgr.isPressed(BTN_DOWN),
+                                   inputMgr.isPowerButtonPhysicallyPressed());
 #endif
   const uint8_t pageButtons = inputMgr.capacitivePageButtonMask();
   capacitivePagePressed = (pageButtons & ~previousCapacitivePageButtons) != 0;

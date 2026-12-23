@@ -823,6 +823,10 @@ void setup() {
 
   // SD Card Initialization
   // We need 6 open files concurrently when parsing a new chapter
+  // T-Deck Pro: gpio.begin() (BoardTDeckPro::begin) has already driven the panel,
+  // card and radio chip selects HIGH; that is all the card needs on the shared
+  // bus (measured: it mounts with no panel init and the radio unpowered), so it
+  // mounts here, before the panel's first refresh.
   if (!Storage.begin()) {
     LOG_ERR("MAIN", "SD card initialization failed");
     setupDisplayAndFonts(isSilentReboot);

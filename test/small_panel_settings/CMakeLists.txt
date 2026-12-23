@@ -22,3 +22,9 @@ target_include_directories(SmallPanelSettingsTest PRIVATE
 target_include_directories(SmallPanelSettingsTest SYSTEM PRIVATE ${arduinojson_SOURCE_DIR}/src)
 target_link_libraries(SmallPanelSettingsTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(SmallPanelSettingsTest)
+
+# The Murphy M3's shared OK/power key: Back on a released hold (lib/hal/SharedKeyBack.h).
+add_executable(SharedKeyBackTest SharedKeyBackTest.cpp)
+target_include_directories(SharedKeyBackTest PRIVATE ${REPO_ROOT}/lib/hal)
+target_link_libraries(SharedKeyBackTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(SharedKeyBackTest)

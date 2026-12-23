@@ -83,3 +83,13 @@ TEST(SmallPanelSettings, MurphyLegacySpacingTable) {
   EXPECT_EQ(murphy_legacy::lineSpacingIndex(2, true), 4);
   EXPECT_EQ(murphy_legacy::lineSpacingIndex(3, false), -1);
 }
+
+TEST(SmallPanelSettings, VectorSizesReachTheSmallCuts) {
+  // SD TrueType fonts offer the built-in range too, so a 7 pt setting keeps 7 pt
+  // when the reader switches to one.
+  EXPECT_EQ(VECTOR_READER_POINT_SIZES[0], 5);
+  EXPECT_EQ(VECTOR_READER_POINT_SIZES[std::size(VECTOR_READER_POINT_SIZES) - 1], 16);
+  for (const uint8_t pt : BUILTIN_READER_POINT_SIZES) {
+    EXPECT_EQ(snapToNearestPointSize(VECTOR_READER_POINT_SIZES, std::size(VECTOR_READER_POINT_SIZES), pt), pt);
+  }
+}

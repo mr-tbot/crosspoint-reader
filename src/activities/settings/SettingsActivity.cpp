@@ -35,6 +35,9 @@
 #include "StatusBarSettingsActivity.h"
 #include "TextSettingsActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
+#if FREEINK_DEVICE_MURPHY
+#include "activities/util/FrontlightPanelActivity.h"
+#endif
 #include "activities/util/IntervalSelectionActivity.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
@@ -188,6 +191,10 @@ void SettingsActivity::rebuildSettings() {
   if (BoardConfig::isEegoA4()) {
     addAction(SettingsSection::Display, StrId::STR_EEGO_A4_CALIBRATE_DISPLAY, SettingAction::CalibrateDisplay);
   }
+#endif
+#if FREEINK_DEVICE_MURPHY
+  // The three keys cannot reach the status-bar panel: the level is a Display row too.
+  addAction(SettingsSection::Display, StrId::STR_FRONTLIGHT, SettingAction::FrontlightPanel);
 #endif
 
   // Clock configuration only exists where the RTC probe found hardware.
@@ -593,6 +600,15 @@ void SettingsActivity::toggleSelectedSetting() {
           LOG_ERR("SETTINGS", "OOM: KeyboardLayoutsActivity");
         }
         break;
+#if FREEINK_DEVICE_MURPHY
+      case SettingAction::FrontlightPanel:
+        if (auto activity = makeUniqueNoThrow<FrontlightPanelActivity>(renderer, mappedInput)) {
+          startActivityForResult(std::move(activity), resultHandler);
+        } else {
+          LOG_ERR("SETTINGS", "OOM: FrontlightPanelActivity");
+        }
+        break;
+#endif
       case SettingAction::About:
         if (auto activity = makeUniqueNoThrow<AboutActivity>(renderer, mappedInput)) {
           startActivityForResult(std::move(activity), nullptr);

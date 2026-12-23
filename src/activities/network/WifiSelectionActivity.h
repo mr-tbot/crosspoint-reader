@@ -123,6 +123,11 @@ class WifiSelectionActivity final : public Activity, private UiAppHost {
   void buildListScreen(UiScreen& screen);
   void showSavePrompt();
   void showForgetPrompt();
+#if FREEINK_DEVICE_MURPHY
+  // Murphy M3 (no Left key): OK on a saved network offers Connect or Forget.
+  void showSavedNetworkPrompt();
+  bool connectAfterPrompt = false;
+#endif
 
   void renderNetworkList(const Rect* screen, const ThemeMetrics* metrics);
   void renderConnecting(const Rect* screen, const ThemeMetrics* metrics) const;

@@ -34,10 +34,12 @@ constexpr fui::ActionId ACTION_TILE = 6;  // value = tile index
 // a grabber, full-width slider pills, then a row of quick-setting icons. The chrome
 // itself is fui::sheet / fui::sliderRow; these constants only
 // size the bands, and computePanelBottom() mirrors them.
-constexpr int16_t kPanelSideMargin = 16;
-constexpr int16_t kGrabberHeight = 5;     // fui::SheetProps default, mirrored here
-constexpr int16_t kSliderRowHeight = 56;  // the pill itself (finger-sized)
-constexpr int16_t kQuickControlSize = kSliderRowHeight;
+// The slider row and the side margin follow the UI density (unchanged at 1.0), so
+// the slider keeps a usable width between its -/+ buttons on a 240 px panel.
+constexpr int16_t kPanelSideMargin = scaledDim(16);
+constexpr int16_t kGrabberHeight = 5;                     // fui::SheetProps default, mirrored here
+constexpr int16_t kSliderRowHeight = scaledTouchDim(56);  // the pill itself (finger-sized)
+constexpr int16_t kQuickControlSize = 56;                 // holds the 32 px tile icons
 constexpr int16_t kQuickIconSize = 32;
 // One percent per press, on the -/+ buttons and on the physical Left/Right keys
 // alike (both repeat while held), so a level can be set exactly.
@@ -281,6 +283,13 @@ void FrontlightPanelActivity::loop() {
                                        [this] { adjustBrightness(-BRIGHTNESS_STEP); });
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right},
                                        [this] { adjustBrightness(BRIGHTNESS_STEP); });
+#if FREEINK_DEVICE_MURPHY
+  // No Left/Right keys, and nothing else here moves on Up/Down: they set the level.
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up},
+                                       [this] { adjustBrightness(BRIGHTNESS_STEP); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down},
+                                       [this] { adjustBrightness(-BRIGHTNESS_STEP); });
+#endif
 }
 
 int FrontlightPanelActivity::computePanelBottom() const {

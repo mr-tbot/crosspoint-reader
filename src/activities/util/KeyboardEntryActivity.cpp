@@ -45,9 +45,13 @@ int keyboardHintGap(const ThemeMetrics& metrics, const bool hasTouch) {
 // keyboard keeps the theme's key height, as before.
 int keyboardMaxHeight(const GfxRenderer& renderer, const ThemeMetrics& metrics, const int hintGap) {
 #if CROSSPOINT_SMALL_PANEL
-  const int fieldBottom = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing * 5 +
-                          metrics.keyboardVerticalOffset + renderer.getLineHeight(UI_12_FONT_ID) +
-                          metrics.verticalSpacing + 4;
+  int fieldBottom = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing * 5 +
+                    metrics.keyboardVerticalOffset + renderer.getLineHeight(UI_12_FONT_ID) +
+                    metrics.verticalSpacing + 4;
+#if CROSSPOINT_HW_KEYBOARD
+  // One tip line under the field: what saves and cancels on the hardware keyboard.
+  if (gpio.hasKeyboard()) fieldBottom += renderer.getLineHeight(SMALL_FONT_ID);
+#endif
   return renderer.getScreenHeight() - metrics.buttonHintsHeight - hintGap - fieldBottom;
 #else
   (void)renderer;
@@ -674,6 +678,29 @@ void KeyboardEntryActivity::loop() {
     requestUpdate();
   }
 
+#if FREEINK_DEVICE_MURPHY
+  // Murphy M3: up, down and OK only. In cursor mode Up and Down move the cursor
+  // (Left and Right elsewhere) and an OK click returns to the keyboard.
+  if (cursorMode) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Up) && !(upHeld && upLongHandled) && cursorPos > 0) {
+      cursorPos = utf8Prev(text, cursorPos);
+      requestUpdate();
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Down) && cursorPos < text.length()) {
+      cursorPos = utf8Next(text, cursorPos);
+      requestUpdate();
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      cursorMode = false;
+      togglePos = false;
+      hintVisible = false;
+      requestUpdate();
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Up)) upHeld = upLongHandled = false;
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) onCancel();
+    return;
+  }
+#endif
   if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
     if (upHeld && !upLongHandled && !cursorMode) {
       BoardConfig::hasHorizontalKeys() ? moveSelectionRow(-1) : moveSelectionLinear(-1);
@@ -980,7 +1007,11 @@ void KeyboardEntryActivity::render(RenderLock&&) {
       hintLineY += hintLh;
       renderer.drawCenteredText(SMALL_FONT_ID, hintLineY, tr(STR_KB_HINT_RETURN_CURSOR), true);
     } else {
+#if FREEINK_DEVICE_MURPHY
+      renderer.drawCenteredText(SMALL_FONT_ID, hintLineY, tr(STR_KB_HINT_MOVE_CURSOR_UP_DOWN), true);
+#else
       renderer.drawCenteredText(SMALL_FONT_ID, hintLineY, tr(STR_KB_HINT_MOVE_CURSOR), true);
+#endif
       hintLineY += hintLh;
       if (inputType == InputType::Password) {
         const char* passTip = passwordVisible ? tr(STR_KB_HINT_HIDE_PASSWORD) : tr(STR_KB_HINT_SHOW_PASSWORD);
@@ -998,11 +1029,15 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 
   const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
   const int underlineBottom = inputStartY + inputHeight + lineHeight + metrics.verticalSpacing + 4;
+#if CROSSPOINT_SMALL_PANEL
   // Narrow panels cannot fit every tip on one line; cut it rather than clip it.
   auto drawTip = [&](const char* tip, int y) {
     renderer.drawCenteredText(SMALL_FONT_ID, y, renderer.truncatedText(SMALL_FONT_ID, tip, content.width).c_str(),
                               true);
   };
+#else
+  auto drawTip = [&](const char* tip, int y) { renderer.drawCenteredText(SMALL_FONT_ID, y, tip, true); };
+#endif
 
   // Reserve the Clear Text row even when the entry is empty.
   const int tipCount = cursorMode ? 1 : urlPanel ? 3 : symbols ? 2 : 3 + (inputType == InputType::Url ? 1 : 0);
@@ -1010,27 +1045,47 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   // Reserve cursor instructions even for an empty field; passwords need a second row.
   const int tipsTop = underlineBottom + (cursorMode ? (isPassword ? 2 : 1) * tipsLh : 0);
 
-  if (kbRect.y - tipsTop >= tipsHeight) {
+  bool hwKeys = false;
+#if CROSSPOINT_HW_KEYBOARD
+  hwKeys = gpio.hasKeyboard();  // its keys type, so they move no selection
+#endif
+  if (hwKeys && !cursorMode) {
+    // T-Deck Pro: one line between the field and the keys, what closes the field.
+    if (kbRect.y - underlineBottom >= tipsLh) {
+      drawTip(tr(STR_KB_HINT_HW_KEYBOARD), underlineBottom + (kbRect.y - underlineBottom - tipsLh) / 2);
+    }
+  } else if (kbRect.y - tipsTop >= tipsHeight) {
     int y = tipsTop + (kbRect.y - tipsTop - tipsHeight) / 2;
     drawTip(tr(STR_KB_TIPS), y);
     y += tipsLh;
-    if (!cursorMode) {
+    if (!cursorMode && !hwKeys) {
       drawTip(tr(STR_KB_HINT_EDIT_ENTRY), y);
       y += tipsLh;
     }
+#if FREEINK_DEVICE_MURPHY
+    // OK is also power: holding it is Back or sleep, so a held OK never reaches a
+    // key. Holding a key by touch still gives its second character and clears.
+    constexpr bool confirmHolds = false;
+#else
+    constexpr bool confirmHolds = true;
+#endif
     if (cursorMode) {
+#if FREEINK_DEVICE_MURPHY
+      drawTip(tr(STR_KB_HINT_RETURN_KEYBOARD_OK), y);
+#else
       drawTip(tr(STR_KB_HINT_RETURN_KEYBOARD), y);
+#endif
     } else if (urlPanel) {
       drawTip(tr(STR_KB_HINT_EXIT_URL_MODE), y);
       y += tipsLh;
-      if (!text.empty()) {
+      if (!text.empty() && confirmHolds) {
         drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
       }
     } else if (symbols) {
-      if (!text.empty()) {
+      if (!text.empty() && confirmHolds) {
         drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
       }
-    } else {
+    } else if (confirmHolds) {
       const char* altCharTip;
       if (inputType == InputType::Url) {
         altCharTip = tr(STR_KB_HINT_SECONDARY_CHAR);

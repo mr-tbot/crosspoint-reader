@@ -143,11 +143,11 @@ constexpr int homeTileCap(const ThemeMetrics& m) {
 
 // Each theme's constexpr metric set goes through this, so theme drawing code that
 // reads the sets directly scales with the board (see UiDensity.h). Percentages,
-// counts, flags, line thicknesses and the full-stadium radius 255 stay as they are.
+// counts, flags, line thicknesses and the full-stadium radius 255 stay as they are,
+// and so does the battery icon: its outline, fill and 6x8 charging bolt are drawn
+// for the theme's 15-16 x 12 px box and need all of it.
 constexpr ThemeMetrics scaledMetrics(ThemeMetrics m) {
-  for (int* v : {&m.batteryWidth,
-                 &m.batteryHeight,
-                 &m.topPadding,
+  for (int* v : {&m.topPadding,
                  &m.batteryBarHeight,
                  &m.headerHeight,
                  &m.verticalSpacing,
@@ -191,6 +191,10 @@ constexpr ThemeMetrics scaledMetrics(ThemeMetrics m) {
     *v = scaledTouchDim(*v);
   }
   if (m.capsuleRadius != 255) m.capsuleRadius = scaledDim(m.capsuleRadius);
+#if CROSSPOINT_SMALL_PANEL
+  // Black-and-white panels: the light pill is a dot pattern under 6-8 pt text.
+  if (m.listSelectionStyle == 1) m.listSelectionStyle = 0;  // invert fill
+#endif
   const int tileCap = homeTileCap(m);
   if (m.homeCoverTileHeight > tileCap) {
     // Keep the theme's margin between the tile and the cover inside it.

@@ -178,7 +178,12 @@ void XtcReaderActivity::renderPage() {
 
   const uint16_t maxSrcY = pageHeight;
 
-  if (bitDepth == 2 && renderer.grayscaleCapabilities().supported()) {
+#if CROSSPOINT_SMALL_PANEL
+  constexpr bool panelHasGray = false;  // black-and-white panels (see the else branch)
+#else
+  constexpr bool panelHasGray = true;
+#endif
+  if (bitDepth == 2 && panelHasGray) {
     const size_t planeSize = static_cast<size_t>(pageWidth) * ((static_cast<size_t>(pageHeight) + 7) / 8);
     const uint8_t* plane1 = pageBuffer;
     const uint8_t* plane2 = pageBuffer + planeSize;

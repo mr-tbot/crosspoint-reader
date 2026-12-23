@@ -56,8 +56,14 @@ inline int builtinReaderFontVariant(const int fontId, const float scale) {
   return 0;
 }
 
-// Vector (.ttf/.otf) fonts offer every whole point size from 8 through 22.
+// Vector (.ttf/.otf) fonts offer every whole point size from 8 through 22, and
+// on the small panels (about 130 PPI) from 5 through 16, the range their
+// built-in cuts start from.
+#if CROSSPOINT_SMALL_PANEL
+inline constexpr uint8_t VECTOR_READER_POINT_SIZES[] = {5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+#else
 inline constexpr uint8_t VECTOR_READER_POINT_SIZES[] = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22};
+#endif
 
 // Point sizes selectable for the active reader font, ascending: the vector set
 // or installed .cpfont sizes for a known SD family, otherwise the built-in set.

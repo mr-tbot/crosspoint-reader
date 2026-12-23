@@ -41,6 +41,10 @@
 // Boards with a hardware keyboard (LilyGo T-Deck Pro). Text fields read typed keys
 // through HalGPIO::popTypedKey(); callers gate on this so other HAL implementations
 // (the simulator's) need not provide it.
+#if FREEINK_DEVICE_MURPHY
+#include "SharedKeyBack.h"
+#endif
+
 #ifndef CROSSPOINT_HW_KEYBOARD
 #define CROSSPOINT_HW_KEYBOARD FREEINK_DEVICE_TDECK_PRO_V10
 #endif
@@ -56,9 +60,8 @@ class HalGPIO {
   bool capacitivePagePressed = false;
 #if FREEINK_DEVICE_MURPHY
   // OK held past the power hold (400 ms) and released before the sleep hold: Back.
+  SharedKeyBack sharedKey;
   bool sharedKeyBack = false;
-  bool sharedKeySeenUp = false;  // the key was up at some point since boot
-  bool sharedKeyHold = false;    // the current power hold began after that
 #endif
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
   // Synthetic tap from the serial CMD:TAP hook: phase 1 = finger down, 2 = lifted.
