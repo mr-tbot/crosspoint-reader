@@ -69,8 +69,8 @@ class SdFatFSImpl final : public fs::FSImpl {
     (void)create;
     HalFile file;
     const bool forWrite = mode && (mode[0] == 'w' || mode[0] == 'a');
-    const bool ok = forWrite ? Storage.openFileForWrite("FSFS", path, file)
-                             : Storage.openFileForRead("FSFS", path, file);
+    const bool ok =
+        forWrite ? Storage.openFileForWrite("FSFS", path, file) : Storage.openFileForRead("FSFS", path, file);
     if (!ok) return nullptr;
     return std::make_shared<HalFileImpl>(std::move(file), std::string(path));
   }

@@ -23,7 +23,7 @@ constexpr uint32_t AUDIO_TASK_STACK = 16384;  // decode (FLAC worst) + I2S write
 constexpr UBaseType_t AUDIO_TASK_PRIO = 5;
 constexpr BaseType_t AUDIO_TASK_CORE = 0;  // UI/render stay on core 1
 constexpr size_t PLAYLIST_MAX = 500;
-constexpr unsigned long EOF_GRACE_MS = 2500;   // connecttoFS -> isRunning settle time
+constexpr unsigned long EOF_GRACE_MS = 2500;    // connecttoFS -> isRunning settle time
 constexpr unsigned long TIME_REDRAW_MS = 5000;  // e-ink partial refresh cadence
 
 class MutexLock {
@@ -387,7 +387,8 @@ void AudioPlayerActivity::render(RenderLock&&) {
     renderer.drawText(SMALL_FONT_ID, (w - vTextW) / 2, vTextY, buf);
   }
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), (playing && !paused) ? tr(STR_PAUSE) : tr(STR_PLAY), "|<", ">|");
+  const auto labels =
+      mappedInput.mapLabels(tr(STR_BACK), (playing && !paused) ? tr(STR_PAUSE) : tr(STR_PLAY), "|<", ">|");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);

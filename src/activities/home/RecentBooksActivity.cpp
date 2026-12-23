@@ -72,8 +72,8 @@ void RecentBooksActivity::promptRemove(const int index) {
   if (index < 0 || index >= static_cast<int>(books.size())) return;
   app.clearTapFlash();
   const std::string path = books[index].path;
-  auto confirm = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_REMOVE_FROM_RECENTS),
-                                                         books[index].title);
+  auto confirm =
+      makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_REMOVE_FROM_RECENTS), books[index].title);
   if (!confirm) return;
   startActivityForResult(std::move(confirm), [this, path](const ActivityResult& result) {
     if (result.isCancelled || !RECENT_BOOKS.removeByPath(path)) return;

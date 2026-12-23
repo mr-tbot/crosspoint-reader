@@ -360,8 +360,8 @@ void ActivityManager::goToRecentBooks() {
 
 #if CROSSPOINT_AUDIO_PLAYER
 void ActivityManager::goToAudioBrowser(std::string path) {
-  replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path),
-                                                        FileBrowserActivity::Mode::Audio));
+  replaceActivity(
+      std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path), FileBrowserActivity::Mode::Audio));
 }
 #endif
 

@@ -10,7 +10,8 @@ using Item = HomeMenuItem;
 
 std::vector<Item> rows(const Item slot, const bool murphyRows) {
   std::vector<Item> out;
-  for (int i = 0; i < home_menu::rowCount(slot, murphyRows); ++i) out.push_back(home_menu::indexToItem(i, slot, murphyRows));
+  for (int i = 0; i < home_menu::rowCount(slot, murphyRows); ++i)
+    out.push_back(home_menu::indexToItem(i, slot, murphyRows));
   return out;
 }
 
@@ -44,8 +45,8 @@ TEST(HomeMenuIndex, MurphyRows) {
   const std::vector<Item> plain{Item::FILE_BROWSER, Item::RECENTS, Item::AUDIO, Item::FILE_TRANSFER,
                                 Item::SETTINGS_MENU};
   EXPECT_EQ(rows(Item::NONE, true), plain);
-  const std::vector<Item> opds{Item::FILE_BROWSER, Item::RECENTS, Item::OPDS_BROWSER, Item::AUDIO,
-                               Item::FILE_TRANSFER, Item::SETTINGS_MENU};
+  const std::vector<Item> opds{Item::FILE_BROWSER, Item::RECENTS,       Item::OPDS_BROWSER,
+                               Item::AUDIO,        Item::FILE_TRANSFER, Item::SETTINGS_MENU};
   EXPECT_EQ(rows(Item::OPDS_BROWSER, true), opds);
   for (const Item slot : {Item::NONE, Item::OPDS_BROWSER, Item::PLUGINS}) expectRoundTrip(slot, true);
   // Library opens from Recent Books, so coming back from it lands there.
