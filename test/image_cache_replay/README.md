@@ -8,7 +8,14 @@ ctest --test-dir build/test -R '^(ImageCacheReplayTest|GifFramebufferTest|ImageS
 
 The tests use the production converters and cache replay on the host, with
 scalar ImageOps. CMake reuses the host AnimatedGIF target and fetches the
-firmware-pinned PNGdec and JPEGDEC sources without patching them.
+firmware-pinned PNGdec and JPEGDEC sources. PNGdec is unmodified; JPEGDEC gets
+`scripts/jpegdec_patches/` applied to a copy in the build folder, as firmware
+builds do.
+
+`JpegdecBoundsTest` (tests `JpegdecBounds.*`) opens hostile JPEGs built in the
+test through JPEGDEC's file-callback `open()`, as both readers call it. It is the
+only image test built with AddressSanitizer and UndefinedBehaviorSanitizer; the
+suite has no sanitizer configuration of its own.
 
 Small encoded fixtures and a synthetic cache exercise sampling, clipping,
 transparency, ordered dithering, RAM/stream replay, and allocation and write

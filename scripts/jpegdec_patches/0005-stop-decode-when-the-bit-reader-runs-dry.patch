@@ -1,0 +1,37 @@
+From 55fc3efb9ca272f36b7ee75e8320ed5561bcb80f Mon Sep 17 00:00:00 2001
+From: TBOT <mr_tbot@mr-tbot.com>
+Date: Tue, 22 Dec 2026 22:25:51 -0800
+Subject: [PATCH] fix: stop JPEGDEC decode when its bit reader runs dry
+
+Past the filtered entropy data (a truncated or hostile stream),
+JPEGGetMoreData neither moves nor refills the buffer, and the bit
+reader walked on past ucFileBuf and out of the decoder object for as
+long as the codes there decoded. DecodeJPEG now stops with an error.
+---
+ src/jpeg.inl | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/jpeg.inl b/src/jpeg.inl
+index 2791c72..188b2f4 100644
+--- a/src/jpeg.inl
++++ b/src/jpeg.inl
+@@ -5450,7 +5450,16 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+             } // if there is a restart interval
+             // See if we need to feed it more data
+             if (pJPEG->iVLCOff >= FILE_HIGHWATER)
++            {
+                 JPEGGetMoreData(pJPEG); // need more 'filtered' VLC data
++                // CrossPoint patch: once the bit reader is past the filtered data
++                // (a truncated or hostile stream), JPEGGetMoreData neither moves
++                // nor refills the buffer, and the reader walked on past ucFileBuf
++                // and out of the decoder object for as long as the codes there
++                // decoded. Stop instead.
++                if (pJPEG->iVLCOff > pJPEG->iVLCSize)
++                    iErr = -1;
++            }
+         } // for x
+     } // for y
+     if (iErr != 0)
+-- 
+2.53.0
+

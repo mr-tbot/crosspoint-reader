@@ -1,4 +1,4 @@
-# Match the firmware decoder pins, but build only their unmodified host sources.
+# Match the firmware decoder pins. JPEGDEC gets the firmware's patches; PNGdec is unmodified.
 FetchContent_Declare(pngdec
   GIT_REPOSITORY https://github.com/bitbank2/PNGdec.git
   GIT_TAG 9a9c585fd39d148c5517597b02ce490e0fdb1bb4
@@ -15,7 +15,26 @@ else()
 endif()
 
 set(png_src "${pngdec_SOURCE_DIR}/src")
-set(jpeg_src "${jpegdec_SOURCE_DIR}/src")
+
+# Apply scripts/jpegdec_patches/ in lexical order to a copy, as scripts/patch_jpegdec.py
+# does for firmware builds. The copy is its own git repository so `git apply` cannot
+# resolve the patch paths against an enclosing checkout.
+find_package(Git REQUIRED)
+file(GLOB jpegdec_patches "${REPO_ROOT}/scripts/jpegdec_patches/*.patch")
+list(SORT jpegdec_patches)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${jpegdec_patches})
+set(jpeg_root "${CMAKE_CURRENT_BINARY_DIR}/jpegdec")
+file(REMOVE_RECURSE "${jpeg_root}")
+file(COPY "${jpegdec_SOURCE_DIR}/src" DESTINATION "${jpeg_root}")
+execute_process(COMMAND "${GIT_EXECUTABLE}" init -q WORKING_DIRECTORY "${jpeg_root}")
+foreach(patch IN LISTS jpegdec_patches)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${patch}" WORKING_DIRECTORY "${jpeg_root}"
+    RESULT_VARIABLE patch_result ERROR_VARIABLE patch_error)
+  if(NOT patch_result EQUAL 0)
+    message(FATAL_ERROR "JPEGDEC patch ${patch} does not apply: ${patch_error}")
+  endif()
+endforeach()
+set(jpeg_src "${jpeg_root}/src")
 add_library(image_decoders_host STATIC
   ${png_src}/PNGdec.cpp
   ${png_src}/adler32.c
@@ -73,3 +92,15 @@ target_compile_definitions(ImageCacheReplayTest PRIVATE CROSSPOINT_ACCELERATED_I
 target_link_libraries(ImageCacheReplayTest PRIVATE
   crosspoint_test_common GTest::gtest_main animatedgif_host image_scalar_converters)
 gtest_discover_tests(ImageCacheReplayTest)
+
+# JPEGDEC on hostile input, through the readers' file callbacks, under ASan and UBSan.
+# Its own JPEGDEC object: image_decoders_host is not sanitized. JPEGDEC reads unaligned
+# words on purpose (ALLOWS_UNALIGNED, as on the ESP32), so alignment is not checked.
+add_executable(JpegdecBoundsTest JpegdecBoundsTest.cpp ${jpeg_src}/JPEGDEC.cpp)
+target_include_directories(JpegdecBoundsTest SYSTEM PRIVATE ${jpeg_src})
+target_compile_definitions(JpegdecBoundsTest PRIVATE __LINUX__)
+set(jpegdec_sanitizers -fsanitize=address,undefined -fno-sanitize-recover=all -fno-sanitize=alignment)
+target_compile_options(JpegdecBoundsTest PRIVATE ${jpegdec_sanitizers})
+target_link_options(JpegdecBoundsTest PRIVATE ${jpegdec_sanitizers})
+target_link_libraries(JpegdecBoundsTest PRIVATE GTest::gtest_main)
+gtest_discover_tests(JpegdecBoundsTest)

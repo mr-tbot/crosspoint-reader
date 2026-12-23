@@ -1,0 +1,262 @@
+From 49ec047e55888aa8d0982723bfa45bdca24bb1de Mon Sep 17 00:00:00 2001
+From: TBOT <mr_tbot@mr-tbot.com>
+Date: Tue, 22 Dec 2026 22:25:51 -0800
+Subject: [PATCH] fix: bound JPEGDEC header parsing against hostile files
+
+Every length and count JPEGParseInfo takes from the file now has a bound,
+and a violation makes open() fail (EXIF data that does not fit is
+ignored instead):
+
+- a parsed segment (SOF0/2, DHT, DQT, DRI, SOS) lies whole in the bytes
+  read into ucFileBuf
+- each DQT table fits what is left of its segment (the 16-bit length
+  wrapped and the loop read past the decoder object)
+- SOF has 1 to 4 components inside its segment, and a luma sampling
+  factor DecodeJPEG has an MCU size for (others divided by zero)
+- the SOS result is checked; its components belong to the frame, its
+  table selectors are 0-1, and a progressive first scan is the first
+  DC pass
+- DHT ids are 0-1 per class; a table holds no more codes than its
+  lengths allow; no negative shifts while building tables
+- EXIF IFD offsets, tag tables and next-IFD pointers stay inside the
+  APP1 segment
+- TIFFLONG computes in unsigned (a top byte over 0x7f overflowed int)
+---
+ src/jpeg.inl | 111 +++++++++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 98 insertions(+), 13 deletions(-)
+
+diff --git a/src/jpeg.inl b/src/jpeg.inl
+index 147b89e..2791c72 100644
+--- a/src/jpeg.inl
++++ b/src/jpeg.inl
+@@ -844,6 +844,12 @@ static int JPEGGetHuffTables(uint8_t *pBuf, int iLen, JPEGIMAGE *pJPEG)
+     while (iLen > 17)  // while there are tables to copy (we may have combined more than 1 table together)
+     {
+         ucTable = pBuf[iOffset++]; // get table index
++        // CrossPoint patch: class 0-1 and id 0-1 only, the two DC and two AC
++        // tables ucHuffDC and usHuffAC hold. Ids 2-3 built DC tables past
++        // ucHuffDC; other values shifted 1 past ucHuffTableUsed (undefined) and,
++        // consuming one byte, walked this loop past the segment.
++        if (ucTable & 0xee)
++            return -1;
+         if (ucTable & 0x10) // convert AC offset of 0x10 into offset of 4
+             ucTable ^= 0x14;
+         pJPEG->ucHuffTableUsed |= (1 << ucTable); // mark this table as being defined
+@@ -1111,8 +1117,14 @@ static int JPEGMakeHuffTables(JPEGIMAGE *pJPEG, int bThumbnail)
+                 }
+                 while (iLen)
+                 {
++                    // CrossPoint patch: more codes than this length holds (an
++                    // oversubscribed table) moved codestart past this 1024-byte
++                    // DC table, over the AC tables (with id 3, past the decoder).
++                    if (cc >= (1 << iBitNum))
++                        return 0;
+                     //               if (iBitNum > 6) // do long table
+-                    if ((cc >> (iBitNum-5)) == 0x1f) // first 5 bits are 1 - use long table
++                    // CrossPoint patch: iBitNum >= 5 first, a negative shift is undefined
++                    if (iBitNum >= 5 && (cc >> (iBitNum-5)) == 0x1f) // first 5 bits are 1 - use long table
+                     {
+                         count = iMaxLength - iBitNum;
+                         codestart = cc << count;
+@@ -1197,7 +1209,12 @@ static int JPEGMakeHuffTables(JPEGIMAGE *pJPEG, int bThumbnail)
+                 iLen = *pBits++; // get number of codes for this bit length
+                 while (iLen)
+                 {
+-                    if ((cc >> (iBitNum-6)) == 0x3f) // first 6 bits are 1 - use long table
++                    // CrossPoint patch: as for DC, an oversubscribed table wrote
++                    // past this 2048-entry AC table.
++                    if (cc >= (1 << iBitNum))
++                        return 0;
++                    // CrossPoint patch: iBitNum >= 6 first, a negative shift is undefined
++                    if (iBitNum >= 6 && (cc >> (iBitNum-6)) == 0x3f) // first 6 bits are 1 - use long table
+                     {
+                         count = 16 - iBitNum;
+                         codestart = cc << count;
+@@ -1298,10 +1315,11 @@ static uint32_t TIFFLONG(unsigned char *p, int bMotorola)
+ {
+     uint32_t l;
+ 
++    // CrossPoint patch: unsigned, a top byte over 0x7f overflowed int (undefined)
+     if (bMotorola)
+-        l = *p * 0x1000000 + *(p+1) * 0x10000 + *(p+2) * 0x100 + *(p+3); // big endian
++        l = (uint32_t)*p * 0x1000000 + *(p+1) * 0x10000 + *(p+2) * 0x100 + *(p+3); // big endian
+     else
+-        l = *p + *(p+1) * 0x100 + *(p+2) * 0x10000 + *(p+3) * 0x1000000; // little endian
++        l = *p + *(p+1) * 0x100 + *(p+2) * 0x10000 + (uint32_t)*(p+3) * 0x1000000; // little endian
+     return l;
+ } /* TIFFLONG() */
+ //
+@@ -1343,13 +1361,18 @@ static int TIFFVALUE(unsigned char *p, int bMotorola)
+     return i;
+     
+ } /* TIFFVALUE() */
+-static void GetTIFFInfo(JPEGIMAGE *pPage, int bMotorola, int iOffset)
++static void GetTIFFInfo(JPEGIMAGE *pPage, int bMotorola, int iOffset, int iEnd)
+ {
+     int iTag, iTagCount, i;
+     uint8_t *cBuf = pPage->ucFileBuf;
+     
++    // CrossPoint patch: the IFD and all its tags must lie before iEnd, the end
++    // of the APP1 segment's bytes in ucFileBuf. The offset comes from the file
++    // and was read anywhere, and 256 tags (3074 bytes) overran the buffer.
++    if (iOffset < 0 || iOffset + 2 > iEnd)
++        return;
+     iTagCount = TIFFSHORT(&cBuf[iOffset], bMotorola);  /* Number of tags in this dir */
+-    if (iTagCount < 1 || iTagCount > 256) // invalid tag count
++    if (iTagCount < 1 || iTagCount > 256 || iOffset + 2 + iTagCount * 12 > iEnd) // invalid tag count
+         return; /* Bad header info */
+     /*--- Search the TIFF tags ---*/
+     for (i=0; i<iTagCount; i++)
+@@ -1400,14 +1423,18 @@ static int JPEGGetSOS(JPEGIMAGE *pJPEG, int *iOff)
+         cc = buf[iOffset++];
+         c = buf[iOffset++];
+         sLen -= 2;
+-        for (j=0; j<4; j++) // search for component id
++        // CrossPoint patch: components of the frame only (none before a SOF),
++        // not a stale or zeroed JPCI entry past ucNumComponents.
++        for (j=0; j<pJPEG->ucNumComponents; j++) // search for component id
+         {
+             if (pJPEG->JPCI[j].component_id == cc)
+                 break;
+         }
+-        if (j == 4) // error, not found
++        if (j == pJPEG->ucNumComponents) // error, not found
+             return 1;
+-        if ((c & 0xf) > 3 || (c & 0xf0) > 0x30)
++        // CrossPoint patch: tables 0-1, the ones JPEGDEC stores. AC table 2-3
++        // pointed past usHuffAC, the last member of the decoder object.
++        if ((c & 0xf) > 1 || (c & 0xf0) > 0x10)
+             return 1; // bogus table numbers
+         pJPEG->JPCI[j].dc_tbl_no = c >> 4;
+         pJPEG->JPCI[j].ac_tbl_no = c & 0xf;
+@@ -1418,6 +1445,13 @@ static int JPEGGetSOS(JPEGIMAGE *pJPEG, int *iOff)
+     c = buf[iOffset++]; // successive approximation bits
+     pJPEG->cApproxBitsLow = c & 0xf; // also point transform in lossless mode
+     pJPEG->cApproxBitsHigh = c >> 4;
++    // CrossPoint patch: JPEGDEC decodes only this first scan, and of a
++    // progressive frame only the first DC pass (Ss = Se = Ah = 0, as the first
++    // scan must be). With an AC band here JPEGDecodeMCU_P read usHuffAC, never
++    // built for progressive, with 13-bit codes past the end of the decoder
++    // object; a refinement pass shifted by 31 - ulBitOff, undefined on 64-bit.
++    if (pJPEG->ucMode == 0xc2 && (pJPEG->iScanStart != 0 || pJPEG->iScanEnd != 0 || pJPEG->cApproxBitsHigh != 0))
++        return 1;
+     
+     *iOff = iOffset;
+     return 0;
+@@ -1644,6 +1678,16 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+             iOffset++;
+             continue; // skip 1 byte and try to resync
+         }
++        // CrossPoint patch: a segment parsed below (SOF0/2, DHT, DQT, DRI, SOS)
++        // must lie whole in the bytes read into ucFileBuf. Its 16-bit length was
++        // trusted: below 2 it wrapped the payload length, and past the bytes
++        // read the payload came from stale or out-of-bounds memory.
++        if ((usMarker == 0xffc0 || usMarker == 0xffc2 || usMarker == 0xffc4 || usMarker == 0xffdb ||
++             usMarker == 0xffdd || usMarker == 0xffda) && (usLen < 2 || iOffset + usLen > iBytesRead))
++        {
++            pPage->iError = JPEG_DECODE_ERROR;
++            return 0;
++        }
+         switch (usMarker)
+         {
+             case 0xffc1: // extended mode
+@@ -1655,22 +1699,34 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+                 if (s[iOffset+2] == 'E' && s[iOffset+3] == 'x' && (s[iOffset+8] == 'M' || s[iOffset+8] == 'I')) // the EXIF data we want
+                 {
+                     int bMotorola, IFD, iTagCount;
++                    // CrossPoint patch: EXIF reads stay before iEnd, the end of
++                    // this segment's bytes in ucFileBuf (see GetTIFFInfo).
++                    const int iEnd = (iOffset + usLen < iBytesRead) ? iOffset + usLen : iBytesRead;
+                     pPage->iEXIF = iFilePos - iBytesRead + iOffset + 8; // start of TIFF file
+                     // Get the orientation value (if present)
+                     bMotorola = (s[iOffset+8] == 'M');
+                     IFD = TIFFLONG(&s[iOffset+12], bMotorola);
++                    // CrossPoint patch: an IFD offset past the buffer (negative as
++                    // an int) is ignored, which also keeps the sums below in range.
++                    if ((uint32_t)IFD > JPEG_FILE_BUF_SIZE)
++                        break;
+                     iTagCount = TIFFSHORT(&s[iOffset+16], bMotorola);
+-                    GetTIFFInfo(pPage, bMotorola, IFD+iOffset+8);
++                    GetTIFFInfo(pPage, bMotorola, IFD+iOffset+8, iEnd);
+                     // The second IFD defines the thumbnail (if present)
+                     if (iTagCount >= 1 && iTagCount < 32) // valid number of tags for EXIF data 'page'
+                     {
+                        // point to next IFD
+                         IFD += (12 * iTagCount) + 2;
++                        // CrossPoint patch: the next-IFD offset is read inside the segment only
++                        if (IFD + iOffset + 8 + 4 > iEnd)
++                            break;
+                         IFD = TIFFLONG(&s[IFD + iOffset + 8], bMotorola);
+-                        if (IFD != 0 && IFD + iOffset + 8 < JPEG_FILE_BUF_SIZE) // Thumbnail present?
++                        // CrossPoint patch: IFD > 0 (was != 0), and compared before the add,
++                        // so a negative or huge offset is neither used nor overflows
++                        if (IFD > 0 && IFD < JPEG_FILE_BUF_SIZE - iOffset - 8) // Thumbnail present?
+                         {
+                             pPage->ucHasThumb = 1;
+-                            GetTIFFInfo(pPage, bMotorola, IFD+iOffset+8); // info for second 'page' of TIFF
++                            GetTIFFInfo(pPage, bMotorola, IFD+iOffset+8, iEnd); // info for second 'page' of TIFF
+                             pPage->iThumbData += iOffset + 8; // absolute offset in the file
+                         }
+                     }
+@@ -1684,6 +1740,15 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+                 pPage->iCropCY = pPage->iHeight = MOTOSHORT(&s[iOffset+3]);
+                 pPage->iCropCX = pPage->iWidth = MOTOSHORT(&s[iOffset+5]);
+                 pPage->ucNumComponents = s[iOffset+7];
++                // CrossPoint patch: 1 to 4 components, with their specs inside the
++                // segment. More overran JPCI[4] in the loop below (and
++                // sQuantTable[4*64] in JPEGFixQuantD), writing over the callbacks.
++                if (pPage->ucNumComponents < 1 || pPage->ucNumComponents > MAX_COMPS_IN_SCAN ||
++                    usLen < 8 + 3 * pPage->ucNumComponents)
++                {
++                    pPage->iError = JPEG_DECODE_ERROR;
++                    return 0;
++                }
+                 pPage->ucBpp = pPage->ucBpp * pPage->ucNumComponents; /* Bpp = number of components * bits per sample */
+                 {
+                     usLen -= 8;
+@@ -1711,6 +1776,13 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+                 if (pPage->ucNumComponents == 1) {
+                     pPage->ucSubSample = 0; // use this to differentiate from color 1:1
+                 }
++                // CrossPoint patch: DecodeJPEG has an MCU size for these luma
++                // sampling factors only; any other left it 0 and divided by zero.
++                else if (pPage->ucSubSample != 0x11 && pPage->ucSubSample != 0x12 &&
++                         pPage->ucSubSample != 0x21 && pPage->ucSubSample != 0x22) {
++                    pPage->iError = JPEG_UNSUPPORTED_FEATURE;
++                    return 0;
++                }
+                 break;
+             case 0xffdd: // Restart Interval
+                 if (usLen == 4)
+@@ -1738,6 +1810,14 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+                         pPage->iError = JPEG_DECODE_ERROR;
+                         return 0;
+                     }
++                    // CrossPoint patch: the table, 65 or 129 bytes with its id, must fit
++                    // what is left of the segment. usLen is 16-bit: a short last table
++                    // wrapped it, and this loop read on past ucFileBuf and the decoder.
++                    if (usLen < ((ucTable & 0xf0) ? DCTSIZE*2 + 1 : DCTSIZE + 1))
++                    {
++                        pPage->iError = JPEG_DECODE_ERROR;
++                        return 0;
++                    }
+                     iTableOffset = (ucTable & 0xf) * DCTSIZE;
+                     if (ucTable & 0xf0) // if word precision
+                     {
+@@ -1766,7 +1846,12 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+ //        if (pPage->ucBpp != 8) // need to match up table IDs
+ //        {
+             iOffset -= usLen;
+-            JPEGGetSOS(pPage, &iOffset); // get Start-Of-Scan info for decoding
++            // CrossPoint patch: a bad scan header fails open() (it was ignored)
++            if (JPEGGetSOS(pPage, &iOffset)) // get Start-Of-Scan info for decoding
++            {
++                pPage->iError = JPEG_DECODE_ERROR;
++                return 0;
++            }
+ //        }
+         if (!JPEGMakeHuffTables(pPage, 0)) //int bThumbnail) DEBUG
+         {
+-- 
+2.53.0
+
