@@ -24,7 +24,8 @@ constexpr size_t CHAPTER_SPLIT_BYTES = 256 * 1024;
 // buffer is reserved once instead of doubling.
 constexpr size_t CHAPTER_RESERVE = CHAPTER_SPLIT_BYTES + PdfText::MAX_PAGE_OUTPUT + 64 * 1024;
 constexpr size_t MAX_IMAGES = 2000;
-// Images that failed to decode are not decoded again; past this many failures none is.
+// The first this many images that failed to decode are remembered and not decoded
+// again; later failures are decoded again wherever they are drawn.
 constexpr size_t MAX_FAILED_IMAGES = 64;
 
 // PDF text string -> UTF-8: UTF-16BE with BOM, else PDFDocEncoding (~latin1).
@@ -78,6 +79,7 @@ struct ImageEmitter {
   bool writeFailed = false;
   uint32_t failed[MAX_FAILED_IMAGES] = {};
   size_t failedCount = 0;
+  size_t leftOut = 0;  // images that did not decode, the remembered ones once each
 
   static void trampoline(void* ctx, PdfDoc& doc, const PdfObj& img, uint32_t objNum, const PdfObj* res) {
     static_cast<ImageEmitter*>(ctx)->emit(doc, img, objNum, res);
@@ -101,13 +103,13 @@ struct ImageEmitter {
       }
       return;
     }
-    if (failedCount >= MAX_FAILED_IMAGES) return;
     for (size_t i = 0; i < failedCount; i++) {
       if (objNum && failed[i] == objNum) return;
     }
     PdfImage::Decoded dec;
     if (!PdfImage::decode(doc, img, res, dec)) {  // decode() logged the reason
-      failed[failedCount++] = objNum;
+      leftOut++;
+      if (failedCount < MAX_FAILED_IMAGES) failed[failedCount++] = objNum;
       return;
     }
 
@@ -314,7 +316,7 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
     return zip->cancelled() ? ConvertResult::Cancelled : zipFailure();
   }
   LOG_INF("PDF", "converted: %u pages -> %u chapters, %u images, %u left out", (unsigned)pageCount,
-          (unsigned)chapters.size(), (unsigned)imgs.entries.size(), (unsigned)imgs.failedCount);
+          (unsigned)chapters.size(), (unsigned)imgs.entries.size(), (unsigned)imgs.leftOut);
   chapterCount = static_cast<uint32_t>(chapters.size());
   return ConvertResult::Ok;
 }

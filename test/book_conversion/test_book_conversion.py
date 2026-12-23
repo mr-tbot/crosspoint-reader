@@ -1861,6 +1861,28 @@ class PdfTests(unittest.TestCase):
         self.assertEqual(list(imgs.values()), [ycc])
         self.assertEqual(" ".join(texts).split(), " ".join(sum(self.PAGES[:2], [])).split())
 
+    def test_left_out_images_never_stop_later_ones(self):
+        # More unsupported JPEGs than the converter remembers (64), then a supported JPEG and a gray image: both
+        # must still be stored, and every left-out image counted.
+        def jpeg(components):
+            sof = b"\x08\x00\x08\x00\x08" + bytes([components]) + b"".join(
+                bytes([i + 1, 0x11, 0]) for i in range(components))
+            return b"\xff\xd8\xff\xc0" + struct.pack(">H", 2 + len(sof)) + sof + b"\xff\xd9"
+        dct = b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /Device%s /BitsPerComponent 8%s"
+        ycc, gray = jpeg(3), bytes(64)
+        images = {0: [(f"C{i}", dct % (b"CMYK", b" /Filter /DCTDecode"), jpeg(4)) for i in range(70)],
+                  1: [("R", dct % (b"RGB", b" /Filter /DCTDecode"), ycc), ("G", dct % (b"Gray", b""), gray)]}
+        src = self.write("many.pdf", build_pdf(self.PAGES[:2], images=images))
+        cache = os.path.join(self.dir, "cache")
+        epub = os.path.join(cache, "converted.epub")
+        proc = subprocess.run([HARNESS, "convert", src, cache, epub], capture_output=True, timeout=120,
+                              env=dict(ENV, BOOKCONV_LOG="1"))
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace")[-2000:])
+        _, _, _, imgs = check_epub(self, epub)
+        self.assertEqual(sorted(n.rsplit(".", 1)[1] for n in imgs), ["jpg", "png"])
+        self.assertIn(ycc, imgs.values())
+        self.assertIn("2 images, 70 left out", proc.stderr.decode(errors="replace"))
+
     def test_image_only_pdf_converts(self):
         gray = bytes(16)
         images = {0: [("Im1", b"<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray "
