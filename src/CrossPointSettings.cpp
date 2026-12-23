@@ -263,8 +263,9 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     needsResave = true;
   }
 #if FREEINK_DEVICE_MURPHY
-  const int murphyLight = murphy_legacy::frontlightOn(!doc["frontlightOn"].isNull(),
-                                                      !doc["murphyReaderDefaultsV2"].isNull(), frontlightBrightness);
+  const int murphyLight =
+      murphy_legacy::frontlightOn(!doc["frontlightOn"].isNull(), !doc["murphyReaderDefaultsV2"].isNull(),
+                                  !doc["audioVolume"].isNull(), frontlightOn, frontlightBrightness);
   if (murphyLight >= 0) {
     frontlightOn = static_cast<uint8_t>(murphyLight);
     needsResave = true;

@@ -124,6 +124,7 @@ void AudioPlayerActivity::onExit() {
   if (audio) {
     audio->stopSong();
     audio.reset();
+    codecManager().powerDown();  // the codec only: its supply pin also feeds the touch controller
   }
   if (audioMutex) {
     vSemaphoreDelete(audioMutex);

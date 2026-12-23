@@ -82,11 +82,24 @@ TEST(SmallPanelSettings, MurphyFileKeepsTheLightOn) {
   const uint8_t brightness = doc["frontlightBrightness"] | 0;
   ASSERT_EQ(brightness, 20);
   // fromJson(): the light comes on at boot at the saved 20 %, as it did before.
-  EXPECT_EQ(murphy_legacy::frontlightOn(false, !doc["murphyReaderDefaultsV2"].isNull(), brightness), 1);
-  // Brightness 0 was off; files that have the key, or come from elsewhere, keep their value.
-  EXPECT_EQ(murphy_legacy::frontlightOn(false, true, 0), 0);
-  EXPECT_EQ(murphy_legacy::frontlightOn(true, true, 20), -1);
-  EXPECT_EQ(murphy_legacy::frontlightOn(false, false, 20), -1);
+  EXPECT_EQ(murphy_legacy::frontlightOn(false, !doc["murphyReaderDefaultsV2"].isNull(), !doc["audioVolume"].isNull(), 0,
+                                        brightness),
+            1);
+  // Brightness 0 was off; a file from elsewhere without the key keeps the default.
+  EXPECT_EQ(murphy_legacy::frontlightOn(false, true, true, 0, 0), 0);
+  EXPECT_EQ(murphy_legacy::frontlightOn(false, false, false, 0, 20), -1);
+}
+
+// The card as it is after the newer firmware saved the file again: "frontlightOn": 0 written,
+// the earlier firmware's keys gone, "audioVolume" among them.
+TEST(SmallPanelSettings, MurphyFileSavedAgainGetsItsLightBack) {
+  EXPECT_EQ(murphy_legacy::frontlightOn(true, false, false, 0, 20), 1);
+  // Once this build has saved (it writes "audioVolume"), the stored choice stands: off stays off.
+  EXPECT_EQ(murphy_legacy::frontlightOn(true, false, true, 0, 20), -1);
+  EXPECT_EQ(murphy_legacy::frontlightOn(true, false, true, 1, 20), -1);
+  // Brightness 0 has nothing to restore, and a light that is on is left alone.
+  EXPECT_EQ(murphy_legacy::frontlightOn(true, false, false, 0, 0), -1);
+  EXPECT_EQ(murphy_legacy::frontlightOn(true, false, false, 1, 20), -1);
 }
 
 TEST(SmallPanelSettings, MurphyLegacySpacingTable) {

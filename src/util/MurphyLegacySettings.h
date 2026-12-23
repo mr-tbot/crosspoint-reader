@@ -22,9 +22,18 @@ constexpr int lineSpacingIndex(const uint8_t legacy, const bool serif) {
 // The firmware had no light on/off setting: the light came on at boot at the saved
 // "frontlightBrightness", and 0 was off. Today "frontlightOn" decides, and a file
 // without it would leave the light off. Returns the value for a file without
-// "frontlightOn" (-1 for files that have it, or are not from that firmware).
-constexpr int frontlightOn(const bool hasOnKey, const bool murphyFile, const uint8_t brightness) {
-  return hasOnKey || !murphyFile ? -1 : (brightness > 0 ? 1 : 0);
+// "frontlightOn" (-1: keep what the file says).
+//
+// A second kind of file needs the same answer: one the newer firmware saved again
+// before it knew this rule. That save wrote "frontlightOn": 0 and dropped the earlier
+// firmware's keys, so the file no longer says where it came from. What gives it away
+// is "audioVolume": the earlier firmware wrote it and so does this build, and only the
+// build in between left it out. Such a file with the light off and a brightness above
+// 0 gets its light back, once (the save that follows writes "audioVolume").
+constexpr int frontlightOn(const bool hasOnKey, const bool murphyFile, const bool hasVolumeKey, const uint8_t on,
+                           const uint8_t brightness) {
+  if (!hasOnKey) return murphyFile ? (brightness > 0 ? 1 : 0) : -1;
+  return !hasVolumeKey && on == 0 && brightness > 0 ? 1 : -1;
 }
 
 }  // namespace murphy_legacy
