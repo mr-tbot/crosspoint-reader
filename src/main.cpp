@@ -784,6 +784,23 @@ void setup() {
     WiFi.onEvent(applyTxCap, ARDUINO_EVENT_WIFI_AP_START);
   }
 
+#if FREEINK_DEVICE_TDECK_PRO_V10
+  // T-Deck Pro V1.0: modem sleep off on every STA/AP start, so it covers every
+  // place that brings WiFi up (sync, web server, OTA, clock, KOReader sync).
+  // Measured 2026-12-22 on the owner's board: with WiFi up and modem sleep on
+  // (the default), it panics within a minute whenever the other core does real
+  // work; with modem sleep off it is stable. A plain Arduino sketch does the same.
+  const auto modemSleepOff = [](arduino_event_id_t, arduino_event_info_t) {
+    // setSleep() also sets the mode the core re-applies at each station start;
+    // the direct call covers the access point, where setSleep() only caches it.
+    WiFi.setSleep(false);
+    const esp_err_t err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (err != ESP_OK) LOG_ERR("WIFI", "Modem sleep off failed: %d", err);
+  };
+  WiFi.onEvent(modemSleepOff, ARDUINO_EVENT_WIFI_STA_START);
+  WiFi.onEvent(modemSleepOff, ARDUINO_EVENT_WIFI_AP_START);
+#endif
+
   const auto wakeupReason = gpio.getWakeupReason();
   // Sample the wake hold now — a click wake is released within milliseconds of
   // boot — but defer the sleep-or-boot decision until SETTINGS is loaded below:
