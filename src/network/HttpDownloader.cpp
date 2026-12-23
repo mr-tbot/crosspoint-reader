@@ -49,7 +49,8 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
                                            const std::vector<HttpDownloader::Header>& headers,
                                            const freeink::FetchSink& sink, const bool* cancelFlag = nullptr,
                                            size_t* bytesOut = nullptr, const bool downgradeRedirectsToHttp = false,
-                                           freeink::SecureHttpClient** clientOut = nullptr) {
+                                           freeink::SecureHttpClient** clientOut = nullptr,
+                                           const bool closeConnection = false) {
   WifiPowerSaveGuard psGuard;
   freeink::FetchOptions options;
   options.redirectToHttp = downgradeRedirectsToHttp;
@@ -60,6 +61,7 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
         if (clientOut) *clientOut = &http;
         answeredBySameOrigin = sameOrigin;
         applyCommonClientSetup(http);
+        if (closeConnection) http.setReuse(false);
         // Credentials and caller headers stay with the starting origin; a
         // redirect elsewhere (or to plain http) gets neither.
         if (sameOrigin) {
@@ -101,11 +103,12 @@ bool HttpDownloader::lastAnswerRedirected() { return g_lastRedirected; }
 const std::string& HttpDownloader::lastContentDisposition() { return g_lastContentDisposition; }
 
 bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const std::string& username,
-                              const std::string& password, const std::vector<Header>& headers) {
+                              const std::string& password, const std::vector<Header>& headers,
+                              const bool closeConnection) {
   LOG_DBG("HTTP", "Fetching: %s", url.c_str());
   freeink::FetchSink sink;
   sink.write = onData;
-  return runGetSecure(url, username, password, headers, sink) == OK;
+  return runGetSecure(url, username, password, headers, sink, nullptr, nullptr, false, nullptr, closeConnection) == OK;
 }
 
 bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const FetchOptions& options) {

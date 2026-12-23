@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 // Automatic firmware update from TBOT's signed manifest (contract v1 in
 // docs/fw-auto-update.md). Murphy installs into its other app slot; the
@@ -53,11 +54,16 @@ class FwAutoUpdater {
 
  private:
   bool verifyImageFile(const char* path);
+  bool download(const std::string& path, ProgressCallback onProgress, void* ctx);
   Status handOver(const char* imagePath);
 
   fwupdate::Entry entry;
   // Set only when check() verified `entry`; install() refuses anything else.
   bool verified = false;
+  // runAutomatic(): stops as soon as "Automatic updates" is turned off.
+  bool automatic = false;
+  // The last check() or install() met a 429 or a cut download.
+  bool retrySoon = false;
   size_t processedSize = 0;
   size_t totalSize = 0;
 };

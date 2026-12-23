@@ -24,11 +24,14 @@ class CrossPointState : public PersistableStore<CrossPointState> {
 #if TBOT_FW_OTA
   // Automatic firmware update (FwAutoUpdater): time of the last check (trusted
   // epoch, 1 when the clock was unknown), the last FwAutoUpdater::Status, the
-  // build the updater app failed, and a build that waits for the updater app.
+  // build the updater app failed, a build that waits for the updater app, the
+  // build last handed to the updater, and the 10-minute retries in a row.
   int64_t fwLastCheck = 0;
   uint8_t fwStatus = 0;
   uint64_t fwFailedBuild = 0;
   uint64_t fwHeldBuild = 0;
+  uint64_t fwHandedBuild = 0;
+  uint8_t fwRetries = 0;
 #endif
 
   static const char* getFilePath() { return "/.crosspoint/state.json"; }

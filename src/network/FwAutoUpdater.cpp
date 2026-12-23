@@ -49,6 +49,16 @@
 #define TBOT_FW_UPDATER_BOARD TBOT_FW_BOARD
 #endif
 
+// The bench builds with serial test hooks (the -test twins) carry the release
+// board id with their own app id and never update themselves (amendment A8).
+#ifdef CROSSPOINT_SERIAL_TEST_HOOKS
+#define TBOT_FW_APP "crosspoint-test"
+#define TBOT_FW_SELF_UPDATE 0
+#else
+#define TBOT_FW_APP "crosspoint"
+#define TBOT_FW_SELF_UPDATE 1
+#endif
+
 #define FW_STRINGIFY_(x) #x
 #define FW_STRINGIFY(x) FW_STRINGIFY_(x)
 
@@ -56,11 +66,15 @@
 // which keeps the linker from dropping it.
 extern const char TBOT_FW_MARKER[];
 __attribute__((used)) const char TBOT_FW_MARKER[] =
-    "TBOTFW1|" TBOT_FW_BOARD "|crosspoint|" CROSSPOINT_VERSION "|" FW_STRINGIFY(TBOT_FW_BUILD) "|";
+    "TBOTFW1|" TBOT_FW_BOARD "|" TBOT_FW_APP "|" CROSSPOINT_VERSION "|" FW_STRINGIFY(TBOT_FW_BUILD) "|";
+
+// A marker the scanners would refuse makes every image of this build unusable.
+static_assert(fwupdate::isValidVersion(CROSSPOINT_VERSION), "CROSSPOINT_VERSION must match [A-Za-z0-9._+-]{1,64}");
+static_assert(TBOT_FW_BUILD >= 1 && TBOT_FW_BUILD <= fwupdate::MAX_BUILD, "TBOT_FW_BUILD out of range");
 
 namespace {
 
-constexpr char APP_ID[] = "crosspoint";
+constexpr char APP_ID[] = TBOT_FW_APP;
 constexpr char UPDATE_DIR[] = "/update";
 constexpr char RESULT_PATH[] = "/update/result.json";
 constexpr uint64_t OWN_BUILD = TBOT_FW_BUILD;
@@ -73,7 +87,8 @@ std::string baseUrl() {
   return url;
 }
 
-std::string imagePath(const fwupdate::Entry& e) { return std::string(UPDATE_DIR) + "/" + e.file; }
+// Derived from the signed fields only (A1); the parser refused any other `file`.
+std::string imagePath(const fwupdate::Entry& e) { return std::string(UPDATE_DIR) + "/" + fwupdate::imageFileName(e); }
 
 // The slot a new image goes into: the other app slot on Murphy, our own slot
 // (written by the updater app) under Launcher.
@@ -103,14 +118,15 @@ bool holdsUpdater(const esp_partition_t* p, uint8_t* buf) {
   const esp_partition_pos_t pos{p->address, p->size};
   esp_image_metadata_t meta{};
   if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &meta) != ESP_OK) return false;
-  fwupdate::MarkerScanner scanner;
+  // The board and app are compared field by field: this image never holds
+  // the updater's marker prefix as one piece (A3).
+  fwupdate::MarkerScanner scanner(TBOT_FW_UPDATER_BOARD, "updater");
   for (size_t offset = 0; offset < meta.image_len; offset += CHUNK) {
     const size_t len = std::min<size_t>(CHUNK, meta.image_len - offset);
     if (esp_partition_read(p, offset, buf, len) != ESP_OK) return false;
     scanner.feed(buf, len);
   }
-  return scanner.count() == 1 && strcmp(scanner.first().board, TBOT_FW_UPDATER_BOARD) == 0 &&
-         strcmp(scanner.first().app, "updater") == 0;
+  return scanner.matching() > 0;
 }
 
 const esp_partition_t* findUpdaterPartition(const esp_partition_t* running) {
@@ -137,6 +153,11 @@ const esp_partition_t* findUpdaterPartition(const esp_partition_t* running) {
 
 FwAutoUpdater::Status FwAutoUpdater::check() {
   verified = false;
+  retrySoon = false;
+  if (!TBOT_FW_SELF_UPDATE) {
+    LOG_INF("FWUP", "Test build: updates are off");
+    return Status::UpToDate;
+  }
   const std::string base = baseUrl();
   if (base.empty()) {
     LOG_ERR("FWUP", "Update server is not an http(s) URL: %s", SETTINGS.fwUpdateUrl);
@@ -155,13 +176,17 @@ FwAutoUpdater::Status FwAutoUpdater::check() {
     return Status::Failed;
   }
   size_t received = 0;
-  const bool fetched = HttpDownloader::fetchUrl(base + "manifest.json", [&](const uint8_t* data, const size_t len) {
-    received += len;
-    if (received > fwupdate::MAX_MANIFEST_BYTES) return false;
-    parser->feed(reinterpret_cast<const char*>(data), len);
-    return true;
-  });
+  const bool fetched = HttpDownloader::fetchUrl(
+      base + "manifest.json",
+      [&](const uint8_t* data, const size_t len) {
+        received += len;
+        if (received > fwupdate::MAX_MANIFEST_BYTES) return false;
+        parser->feed(reinterpret_cast<const char*>(data), len);
+        return true;
+      },
+      "", "", {}, /*closeConnection=*/true);
   if (!fetched || received > fwupdate::MAX_MANIFEST_BYTES) {
+    retrySoon = HttpDownloader::lastStatus() == 429;
     LOG_ERR("FWUP", "Manifest fetch failed: HTTP %d, %u bytes", HttpDownloader::lastStatus(),
             static_cast<unsigned>(received));
     return Status::Failed;
@@ -224,7 +249,7 @@ bool FwAutoUpdater::verifyImageFile(const char* path) {
   mbedtls_sha256_context sha;
   mbedtls_sha256_init(&sha);
   mbedtls_sha256_starts(&sha, /*is224=*/0);
-  fwupdate::MarkerScanner scanner;
+  fwupdate::MarkerScanner scanner(TBOT_FW_BOARD, APP_ID, entry.build);
   bool readOk = true;
   for (size_t remaining = entry.size; remaining > 0;) {
     const size_t want = std::min(CHUNK, remaining);
@@ -250,9 +275,48 @@ bool FwAutoUpdater::verifyImageFile(const char* path) {
     LOG_ERR("FWUP", "%s: SHA-256 %s does not match the manifest", path, hex);
     return false;
   }
-  if (!fwupdate::markerMatches(scanner, TBOT_FW_BOARD, APP_ID, entry.build)) {
+  if (!fwupdate::markerMatches(scanner)) {
     LOG_ERR("FWUP", "%s: marker missing or not %s/%s/%llu", path, TBOT_FW_BOARD, APP_ID,
             static_cast<unsigned long long>(entry.build));
+    return false;
+  }
+  return true;
+}
+
+bool FwAutoUpdater::download(const std::string& path, const ProgressCallback onProgress, void* ctx) {
+  // To <image>.part, verified on the card, then renamed (contract step 1).
+  const std::string staged = path + ".part";
+  HalFile file;
+  if (!Storage.openFileForWrite("FWUP", staged.c_str(), file)) return false;
+  size_t received = 0;
+  bool refused = false;
+  const bool fetched = HttpDownloader::fetchUrl(
+      baseUrl() + fwupdate::imageFileName(entry),
+      [&](const uint8_t* data, const size_t len) {
+        if (!fwupdate::downloadMayContinue(received, len, entry.size, automatic, SETTINGS.fwAutoUpdate) ||
+            file.write(data, len) != len) {
+          refused = true;
+          return false;
+        }
+        received += len;
+        processedSize = received;
+        if (onProgress) onProgress(ctx);
+        return true;
+      },
+      "", "", {}, /*closeConnection=*/true);
+  file.close();
+  const int status = HttpDownloader::lastStatus();
+  if (!fetched || received != entry.size) {
+    // A 429, or a body cut short that resuming could not finish (A4).
+    retrySoon = status == 429 || (!refused && received > 0 && received < entry.size);
+    LOG_ERR("FWUP", "Download of build %llu failed: HTTP %d, %u of %u bytes%s",
+            static_cast<unsigned long long>(entry.build), status, static_cast<unsigned>(received),
+            static_cast<unsigned>(entry.size), refused ? ", stopped" : "");
+    Storage.remove(staged.c_str());
+    return false;
+  }
+  if (!verifyImageFile(staged.c_str()) || !Storage.replaceFile(staged.c_str(), path.c_str())) {
+    Storage.remove(staged.c_str());
     return false;
   }
   return true;
@@ -267,22 +331,12 @@ FwAutoUpdater::Status FwAutoUpdater::install(const ProgressCallback onProgress, 
   totalSize = entry.size;
   if (!Storage.exists(path.c_str()) || !verifyImageFile(path.c_str())) {
     Storage.remove(path.c_str());
-    const std::string staged = path + ".part";
-    const auto res = HttpDownloader::downloadToFile(baseUrl() + entry.file, staged,
-                                                    [this, onProgress, ctx](const size_t done, size_t) {
-                                                      processedSize = done;
-                                                      if (onProgress) onProgress(ctx);
-                                                    });
-    if (res != HttpDownloader::OK) {
-      LOG_ERR("FWUP", "Download of %s failed: %d (HTTP %d)", entry.file, static_cast<int>(res),
-              HttpDownloader::lastStatus());
-      Storage.remove(staged.c_str());
-      return Status::Failed;
-    }
-    if (!verifyImageFile(staged.c_str()) || !Storage.replaceFile(staged.c_str(), path.c_str())) {
-      Storage.remove(staged.c_str());
-      return Status::Failed;
-    }
+    if (!download(path, onProgress, ctx)) return Status::Failed;
+  }
+  if (automatic && !SETTINGS.fwAutoUpdate) {
+    LOG_INF("FWUP", "Automatic updates turned off: build %llu not installed",
+            static_cast<unsigned long long>(entry.build));
+    return Status::None;
   }
 #if CROSSPOINT_HOSTED_APP
   return handOver(path.c_str());
@@ -324,23 +378,29 @@ FwAutoUpdater::Status FwAutoUpdater::handOver(const char* path) {
   }
   const std::string job = fwupdate::jobJson(entry, running->label, path);
   HalFile file;
-  if (!Storage.openFileForWrite("FWUP", JOB_TMP_PATH, file)) return Status::Failed;
-  const bool written = file.write(reinterpret_cast<const uint8_t*>(job.data()), job.size()) == job.size();
-  file.close();
+  bool written = Storage.openFileForWrite("FWUP", JOB_TMP_PATH, file);
+  if (written) {
+    written = file.write(reinterpret_cast<const uint8_t*>(job.data()), job.size()) == job.size();
+    file.close();
+  }
+  esp_err_t err = ESP_FAIL;
   if (!written || !Storage.replaceFile(JOB_TMP_PATH, JOB_PATH)) {
     LOG_ERR("FWUP", "Could not write %s", JOB_PATH);
-    Storage.remove(JOB_TMP_PATH);
-    return Status::Failed;
-  }
-  const esp_err_t err = esp_ota_set_boot_partition(updater);
-  if (err != ESP_OK) {
+  } else if ((err = esp_ota_set_boot_partition(updater)) != ESP_OK) {
     LOG_ERR("FWUP", "Boot partition %s not set: %s", updater->label, esp_err_to_name(err));
+  }
+  if (err != ESP_OK) {
+    // A failed handoff deletes the download, like any other failure.
+    Storage.remove(JOB_TMP_PATH);
     Storage.remove(JOB_PATH);
+    Storage.remove(path);
     return Status::Failed;
   }
   LOG_INF("FWUP", "Handing build %llu to the updater in %s", static_cast<unsigned long long>(entry.build),
           updater->label);
   APP_STATE.fwHeldBuild = 0;
+  APP_STATE.fwHandedBuild = entry.build;
+  APP_STATE.fwRetries = 0;
   APP_STATE.saveToFile();
   esp_restart();
   return Status::Failed;  // not reached
@@ -359,33 +419,39 @@ void FwAutoUpdater::onBoot() {
     LOG_ERR("FWUP", "Unreadable %s", RESULT_PATH);
   } else if (result.ok && result.build == OWN_BUILD) {
     status = Status::Installed;
-  } else if (result.ok) {
-    LOG_ERR("FWUP", "Updater reports build %llu, running %llu", static_cast<unsigned long long>(result.build),
-            static_cast<unsigned long long>(OWN_BUILD));
   } else {
-    LOG_ERR("FWUP", "Updater failed build %llu: %s", static_cast<unsigned long long>(result.build), result.error);
-    APP_STATE.fwFailedBuild = result.build;
+    // Remembered only for a final refusal or a success that is not this
+    // build; an I/O, hash or card error is tried again at the next check.
+    const uint64_t failed = fwupdate::failedForGood(result, OWN_BUILD, APP_STATE.fwHandedBuild);
+    LOG_ERR("FWUP", "Updater result: ok %d, build %llu, running %llu, error %s, never again: %llu", result.ok,
+            static_cast<unsigned long long>(result.build), static_cast<unsigned long long>(OWN_BUILD), result.error,
+            static_cast<unsigned long long>(failed));
+    if (failed) APP_STATE.fwFailedBuild = failed;
     status = Status::UpdaterFailed;
   }
+  APP_STATE.fwHandedBuild = 0;
   Storage.remove(RESULT_PATH);
   recordStatus(status);
 }
 
 bool FwAutoUpdater::automaticCheckDue() {
-  if (!SETTINGS.fwAutoUpdate) return false;
+  if (!TBOT_FW_SELF_UPDATE || !SETTINGS.fwAutoUpdate) return false;
   if (!fwupdate::autoCheckDue(trustedtime::trustedNow(), APP_STATE.fwLastCheck)) return false;
   return powerAllowsInstall();
 }
 
 void FwAutoUpdater::runAutomatic() {
   FwAutoUpdater updater;
+  updater.automatic = true;
   Status status = updater.check();
   const int64_t now = trustedtime::trustedNow();
-  APP_STATE.fwLastCheck = now > 0 ? now : 1;
   if (status == Status::Available) {
-    recordStatus(Status::None);  // saves the check time before a Launcher handoff restarts
+    // Saves the check time before a Launcher handoff restarts.
+    APP_STATE.fwLastCheck = now > 0 ? now : 1;
+    recordStatus(Status::None);
     status = updater.install();
   }
+  APP_STATE.fwLastCheck = fwupdate::recordCheck(now, updater.retrySoon, APP_STATE.fwRetries);
   recordStatus(status);
 }
 

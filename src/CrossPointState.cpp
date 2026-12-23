@@ -50,6 +50,8 @@ void CrossPointState::toJson(JsonDocument& doc) const {
   doc["fwStatus"] = fwStatus;
   doc["fwFailedBuild"] = fwFailedBuild;
   doc["fwHeldBuild"] = fwHeldBuild;
+  doc["fwHandedBuild"] = fwHandedBuild;
+  doc["fwRetries"] = fwRetries;
 #endif
 }
 
@@ -70,6 +72,8 @@ bool CrossPointState::fromJson(JsonVariantConst doc) {
   fwStatus = doc["fwStatus"] | static_cast<uint8_t>(0);
   fwFailedBuild = doc["fwFailedBuild"] | static_cast<uint64_t>(0);
   fwHeldBuild = doc["fwHeldBuild"] | static_cast<uint64_t>(0);
+  fwHandedBuild = doc["fwHandedBuild"] | static_cast<uint64_t>(0);
+  fwRetries = doc["fwRetries"] | static_cast<uint8_t>(0);
 #endif
   return true;
 }

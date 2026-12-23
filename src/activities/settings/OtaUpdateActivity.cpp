@@ -36,6 +36,9 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
     state = status == FwAutoUpdater::Status::UpToDate ? NO_UPDATE : FAILED;
     return;
   }
+  // Check now installs what it finds: the update never asks a question (A6).
+  runUpdateInstall();
+  return;
 #else
   const auto res = updater.checkForUpdate();
   // NO_UPDATE here means the release carries no firmware asset for this board
