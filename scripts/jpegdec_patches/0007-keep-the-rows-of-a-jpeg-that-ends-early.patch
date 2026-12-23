@@ -17,6 +17,9 @@ from stale bytes in ucFileBuf.
 - an image that ends early keeps what was drawn: decode() succeeds if
   at least one whole MCU row was drawn (getLastError() then returns
   JPEG_DECODE_ERROR, so a caller can tell), and fails if none was
+- only the end of the file counts: when the data runs out before the
+  file does (a read failed, or the buffer was not refilled in time),
+  the decode fails as before, so no caller caches half an image
 ---
  src/jpeg.inl | 32 ++++++++++++++++++++++++++++++--
  1 file changed, 30 insertions(+), 2 deletions(-)
@@ -90,10 +93,10 @@ index 62f2570..86eedbe 100644
      } // for y
      if (iErr != 0)
          pJPEG->iError = JPEG_DECODE_ERROR;
-+    // CrossPoint patch: an image that ends early after at least one whole MCU
-+    // row was drawn decodes: success, with getLastError() JPEG_DECODE_ERROR, and
-+    // nothing drawn below the last whole row (parts of the row after it may be).
-+    if (bDry && iRowsDrawn > 0)
++    // CrossPoint patch: a file that ends early after at least one whole MCU row
++    // was drawn decodes: success, with getLastError() JPEG_DECODE_ERROR. Data
++    // that ran out before the file did (a failed read) stays a failure.
++    if (bDry && iRowsDrawn > 0 && pJPEG->JPEGFile.iPos >= pJPEG->JPEGFile.iSize)
 +        return 1;
      return (iErr == 0);
  } /* DecodeJPEG() */

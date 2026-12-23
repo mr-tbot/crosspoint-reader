@@ -21,6 +21,8 @@ int readCalls = 0;
 // A test's bound on read callbacks: past it the read throws, so a parser loop that
 // does not end fails its test instead of hanging the suite.
 constexpr int kMaxReadCalls = 1000;
+// Reads deliver nothing from this byte on, as after an SD error: the file is longer.
+int32_t failReadsFrom = -1;
 
 // The readers' callbacks: reads advance pFile->iPos, and a seek past the end fails.
 void* openFile(const char*, int32_t* size) {
@@ -31,7 +33,8 @@ void closeFile(void*) {}
 int32_t readFile(JPEGFILE* f, uint8_t* out, int32_t len) {
   if (++readCalls > kMaxReadCalls) throw std::runtime_error("JPEGDEC kept reading");
   const auto& bytes = *static_cast<const Bytes*>(f->fHandle);
-  const int32_t n = std::max<int32_t>(0, std::min<int32_t>(len, static_cast<int32_t>(bytes.size()) - f->iPos));
+  const int32_t end = failReadsFrom >= 0 ? failReadsFrom : static_cast<int32_t>(bytes.size());
+  const int32_t n = std::max<int32_t>(0, std::min<int32_t>(len, end - f->iPos));
   if (n) std::memcpy(out, bytes.data() + f->iPos, n);
   f->iPos += n;
   return n;
@@ -118,7 +121,10 @@ class JpegdecBounds : public ::testing::Test {
     jpeg->setUserPointer(canvas);
     return jpeg->decode(0, 0, 0);
   }
-  void TearDown() override { jpeg->close(); }
+  void TearDown() override {
+    jpeg->close();
+    failReadsFrom = -1;
+  }
 };
 
 // APP1 Exif segment around a little-endian TIFF body.
@@ -425,6 +431,21 @@ TEST_F(JpegdecBounds, ImageCutBeforeItsFirstRowFailsDecode) {
   EXPECT_EQ(decode(&canvas), 0);
   EXPECT_EQ(jpeg->getLastError(), JPEG_DECODE_ERROR);
   EXPECT_EQ(canvas.draws, 0);
+}
+
+// A read that fails in the middle of the file is not the end of the image: the
+// data ran out, the file did not. The decode fails, so no caller keeps the part.
+TEST_F(JpegdecBounds, ReadErrorMidImageFailsDecode) {
+  const Steps steps = stepsData();
+  const size_t cut = (steps.rowEndBits[3] + steps.rowEndBits[4]) / 16;
+  Jpeg j = stepsJpeg(Bytes(steps.data.begin(), steps.data.begin() + cut));
+  j.eoi.clear();
+  const Bytes delivered = j.bytes();
+  failReadsFrom = static_cast<int32_t>(delivered.size());
+  Canvas canvas(64, 64);
+  ASSERT_EQ(open(delivered + repeat(0, 1000)), 1);
+  EXPECT_EQ(decode(&canvas), 0);
+  EXPECT_EQ(jpeg->getLastError(), JPEG_DECODE_ERROR);
 }
 
 TEST_F(JpegdecBounds, ExifThumbnailOffsetNearIntMaxIsDefined) {
