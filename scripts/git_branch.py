@@ -11,6 +11,7 @@ build_flags) also get TBOT_FW_BUILD, the Unix time of the HEAD commit.
 
 import configparser
 import os
+import re
 import subprocess
 import sys
 
@@ -103,10 +104,18 @@ def uses_fw_update(env):
     return 'TBOT_FW_BOARD' in flags
 
 
+def marker_safe_version(version):
+    # The firmware marker allows [A-Za-z0-9._+-]{1,64} as the version (update
+    # contract A2; FwAutoUpdater.cpp static_asserts it). Branch names may hold
+    # '/' and other characters, and may be long.
+    return re.sub(r'[^A-Za-z0-9._+-]', '-', version)[:64]
+
+
 def inject_version(env):
     project_dir = env['PROJECT_DIR']
     # (text a source must contain, define to add to it)
     defines = []
+    fw_update = uses_fw_update(env)
 
     # Release environments set the version via build_flags in platformio.ini.
     if env['PIOENV'] in DEV_ENVS:
@@ -114,10 +123,12 @@ def inject_version(env):
         branch = get_git_branch(project_dir)
         short_sha = get_git_short_sha(project_dir)
         version_string = f'{base_version}-dev-{branch}-{short_sha}'
+        if fw_update:
+            version_string = marker_safe_version(version_string)
         defines.append((b'CROSSPOINT_VERSION', ('CROSSPOINT_VERSION', f'\\"{version_string}\\"')))
         print(f'CrossPoint build version: {version_string}')
 
-    if uses_fw_update(env):
+    if fw_update:
         commit_time = get_commit_time(project_dir)
         if commit_time is None:
             # FwAutoUpdater.cpp then stops the build with #error.
