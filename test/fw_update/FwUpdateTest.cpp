@@ -199,6 +199,21 @@ TEST(FwUpdateMarker, FindsAMarkerThatStartsInsideAFailedOne) {
   EXPECT_EQ(d.matching(), 1);
 }
 
+// A version longer than the id fields must not disturb the scanner's own state: the counts after
+// it are the proof (a stray write lands on the second candidate and the counters).
+TEST(FwUpdateMarker, LongVersionsLeaveTheCountsRight) {
+  const std::string v60(60, 'v');
+  const std::string v41(41, 'v');
+  MarkerScanner a("t5s3", "crosspoint");
+  feedString(a, "TBOTFW1|t5s3|crosspoint|1.0|5|TBOTFW1|x|y|v|7|TBOTFW1|a|b|TBOTFW1|c|d|" + v60 + "|1|");
+  EXPECT_EQ(a.count(), 3);
+  EXPECT_EQ(a.matching(), 1);
+  MarkerScanner b("t5s3", "crosspoint", 9);
+  feedString(b, "TBOTFW1|t5s3|crosspoint|" + v41 + "|9|");
+  EXPECT_EQ(b.count(), 1);
+  EXPECT_EQ(b.matching(), 1);
+}
+
 TEST(FwUpdateMarker, TwoMarkersDoNotMatch) {
   MarkerScanner s("t5s3", "crosspoint", 5);
   feedString(s, "TBOTFW1|t5s3|crosspoint|a|5|xxTBOTFW1|t5s3|crosspoint|b|6|");

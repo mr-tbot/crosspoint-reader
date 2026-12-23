@@ -149,7 +149,8 @@ void MarkerScanner::step(Candidate& cand, const char c) {
       cand.live = false;
       return;
     }
-    cand.field[cand.len] = '\0';
+    // The version is only counted, up to MAX_VERSION: its length is no index into `field`.
+    if (cand.index != 2) cand.field[cand.len] = '\0';
     switch (cand.index) {
       case 0:
         cand.boardOk = strcmp(cand.field, board) == 0;
