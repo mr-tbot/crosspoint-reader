@@ -10,8 +10,7 @@ namespace fwupdate {
 
 namespace {
 constexpr char MAGIC[] = "TBOTFW1|";
-constexpr size_t MAGIC_LEN = sizeof(MAGIC) - 1;
-constexpr uint64_t MAX_BUILD = 0xFFFFFFFFFFFFULL;
+constexpr uint8_t MAGIC_LEN = sizeof(MAGIC) - 1;
 
 void copyField(char* dst, size_t cap, const char* src, size_t len) {
   const size_t n = len < cap - 1 ? len : cap - 1;
@@ -28,21 +27,6 @@ void appendJsonString(std::string& out, const char* s) {
   out += '"';
 }
 }  // namespace
-
-bool isIdChar(const char c) {
-  return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
-}
-
-bool isVersionChar(const char c) { return c >= 0x20 && c <= 0x7E && c != '|'; }
-
-bool isValidFileName(const char* name, const size_t len) {
-  // A leading dot is refused as well, so "." and ".." can never name a path.
-  if (len == 0 || len > MAX_FILE || name[0] == '.') return false;
-  for (size_t i = 0; i < len; i++) {
-    if (!isIdChar(name[i])) return false;
-  }
-  return true;
-}
 
 bool isValidSha256Hex(const char* hex, const size_t len) {
   if (len != 64) return false;
@@ -84,6 +68,12 @@ std::string signedMessage(const Entry& e) {
   return msg;
 }
 
+std::string imageFileName(const Entry& e) {
+  char build[24];
+  snprintf(build, sizeof(build), "-%llu.bin", static_cast<unsigned long long>(e.build));
+  return std::string(e.app) + "-" + e.board + build;
+}
+
 Verdict decide(const Entry& e, const bool signatureOk, const uint64_t ownBuild, const uint64_t failedBuild,
                const uint32_t slotSize) {
   if (!signatureOk) return Verdict::BadSignature;
@@ -104,92 +94,92 @@ bool powerAllowsInstall(const bool batteryKnown, const uint16_t batteryPercent, 
   return externalPower || (batteryKnown && batteryPercent >= MIN_INSTALL_BATTERY_PERCENT);
 }
 
+bool downloadMayContinue(const size_t received, const size_t chunk, const uint32_t size, const bool automatic,
+                         const bool automaticOn) {
+  if (automatic && !automaticOn) return false;
+  return received <= size && chunk <= size - received;
+}
+
+int64_t recordCheck(const int64_t now, const bool retrySoon, uint8_t& retries) {
+  if (now <= 0) {
+    retries = 0;
+    return 1;  // see autoCheckDue: checked once without a clock
+  }
+  if (retrySoon && retries < MAX_RETRIES) {
+    retries++;
+    return now - CHECK_INTERVAL_SECONDS + RETRY_SECONDS;
+  }
+  retries = 0;
+  return now;
+}
+
 // --- MarkerScanner ---------------------------------------------------------
 
+namespace {
+// Longest prefix of MAGIC that ends the stream after `c`, given that the
+// stream ended with the first `matched` bytes of MAGIC before it.
+uint8_t advanceMagic(const uint8_t matched, const char c) {
+  if (c == MAGIC[matched]) return matched + 1;
+  for (uint8_t k = matched; k > 0; k--) {
+    if (MAGIC[k - 1] == c && memcmp(MAGIC + matched - k + 1, MAGIC, k - 1) == 0) return k;
+  }
+  return 0;
+}
+}  // namespace
+
 void MarkerScanner::feed(const uint8_t* data, const size_t len) {
-  for (size_t i = 0; i < len; i++) feedByte(static_cast<char>(data[i]));
-}
-
-void MarkerScanner::restartWith(const char c) {
-  capturing = false;
-  // The magic repeats its first letter ("TBOT..."), so fall back to the longest
-  // prefix of the magic that ends with this byte rather than to zero.
-  char window[MAGIC_LEN + 1];
-  size_t n = 0;
-  for (size_t i = 0; i < magicMatched && i < MAGIC_LEN; i++) window[n++] = MAGIC[i];
-  window[n++] = c;
-  magicMatched = 0;
-  for (size_t start = 0; start < n; start++) {
-    const size_t len = n - start;
-    if (len <= MAGIC_LEN && memcmp(window + start, MAGIC, len) == 0) {
-      magicMatched = static_cast<uint8_t>(len);
-      break;
+  for (size_t i = 0; i < len; i++) {
+    const char c = static_cast<char>(data[i]);
+    for (Candidate& cand : candidates) {
+      if (cand.live) step(cand, c);
+    }
+    magicMatched = advanceMagic(magicMatched, c);
+    if (magicMatched == MAGIC_LEN) {
+      magicMatched = 0;  // '|' cannot begin the magic again
+      Candidate* slot = candidates[0].live ? &candidates[1] : &candidates[0];
+      *slot = Candidate{};
+      slot->live = true;
     }
   }
-  if (magicMatched == MAGIC_LEN) {
-    magicMatched = 0;
-    capturing = true;
-    fieldIndex = 0;
-    fieldLen = 0;
-  }
 }
 
-bool MarkerScanner::finishField() {
-  if (fieldLen == 0) return false;
-  switch (fieldIndex) {
-    case 0:
-      copyField(current.board, sizeof(current.board), field, fieldLen);
-      return true;
-    case 1:
-      copyField(current.app, sizeof(current.app), field, fieldLen);
-      return true;
-    case 2:
-      copyField(current.version, sizeof(current.version), field, fieldLen);
-      return true;
-    default:
-      return parseDecimal(field, fieldLen, MAX_BUILD, current.build);
-  }
-}
-
-void MarkerScanner::feedByte(const char c) {
-  if (!capturing) {
-    if (magicMatched < MAGIC_LEN && c == MAGIC[magicMatched]) {
-      if (++magicMatched == MAGIC_LEN) {
-        magicMatched = 0;
-        capturing = true;
-        fieldIndex = 0;
-        fieldLen = 0;
-      }
-    } else {
-      restartWith(c);
-    }
-    return;
-  }
+void MarkerScanner::step(Candidate& cand, const char c) {
   if (c == '|') {
-    if (!finishField()) {
-      restartWith(c);
+    if (cand.len == 0) {
+      cand.live = false;
       return;
     }
-    fieldLen = 0;
-    if (++fieldIndex == 4) {
-      if (found++ == 0) firstMarker = current;
-      capturing = false;
+    cand.field[cand.len] = '\0';
+    switch (cand.index) {
+      case 0:
+        cand.boardOk = strcmp(cand.field, board) == 0;
+        break;
+      case 1:
+        cand.appOk = strcmp(cand.field, app) == 0;
+        break;
+      case 2:
+        break;
+      default: {
+        uint64_t value = 0;
+        cand.live = false;
+        if (!parseDecimal(cand.field, cand.len, MAX_BUILD, value) || value == 0) return;
+        found++;
+        if (cand.boardOk && cand.appOk && (build == 0 || value == build)) matched++;
+        return;
+      }
     }
+    cand.index++;
+    cand.len = 0;
     return;
   }
-  const size_t maxLen = fieldIndex == 2 ? MAX_VERSION : fieldIndex == 3 ? 20 : MAX_ID;
-  const bool ok = fieldIndex == 2 ? isVersionChar(c) : fieldIndex == 3 ? (c >= '0' && c <= '9') : isIdChar(c);
-  if (!ok || fieldLen >= maxLen) {
-    restartWith(c);
+  const size_t maxLen = cand.index == 2 ? MAX_VERSION : cand.index == 3 ? 10 : MAX_ID;
+  const bool ok = cand.index == 2 ? isVersionChar(c) : cand.index == 3 ? (c >= '0' && c <= '9') : isIdChar(c);
+  if (!ok || cand.len >= maxLen) {
+    cand.live = false;
     return;
   }
-  field[fieldLen++] = c;
-}
-
-bool markerMatches(const MarkerScanner& scanner, const char* board, const char* app, const uint64_t build) {
-  if (scanner.count() != 1) return false;
-  const Marker& m = scanner.first();
-  return strcmp(m.board, board) == 0 && strcmp(m.app, app) == 0 && m.build == build;
+  if (cand.index != 2) cand.field[cand.len] = c;
+  cand.len++;
 }
 
 // --- job and result files ----------------------------------------------------
@@ -222,7 +212,7 @@ namespace {
 struct ResultState {
   UpdaterResult* out;
   int depth = 0;
-  enum class Key : uint8_t { None, Ok, Build, Error } key = Key::None;
+  enum class Key : uint8_t { None, Ok, Build, Error, Retry } key = Key::None;
   bool haveOk = false;
   bool haveBuild = false;
   bool closed = false;
@@ -236,6 +226,7 @@ void rKey(void* ctx, const char* key, size_t len) {
   if (len == 2 && memcmp(key, "ok", 2) == 0) s->key = ResultState::Key::Ok;
   if (len == 5 && memcmp(key, "build", 5) == 0) s->key = ResultState::Key::Build;
   if (len == 5 && memcmp(key, "error", 5) == 0) s->key = ResultState::Key::Error;
+  if (len == 5 && memcmp(key, "retry", 5) == 0) s->key = ResultState::Key::Retry;
 }
 void rString(void* ctx, const char* value, size_t len) {
   auto* s = static_cast<ResultState*>(ctx);
@@ -261,6 +252,7 @@ void rBool(void* ctx, bool value) {
     s->out->ok = value;
     s->haveOk = true;
   }
+  if (s->depth == 1 && s->key == ResultState::Key::Retry) s->out->retry = value;
   s->key = ResultState::Key::None;
 }
 void rNull(void* ctx) { static_cast<ResultState*>(ctx)->key = ResultState::Key::None; }
@@ -286,6 +278,11 @@ bool parseUpdaterResult(const char* json, const size_t len, UpdaterResult& out) 
   if (!parser) return false;
   parser->feed(json, len);
   return !parser->hasError() && state.closed && !state.bad && state.haveOk && state.haveBuild;
+}
+
+uint64_t failedForGood(const UpdaterResult& r, const uint64_t ownBuild, const uint64_t handedBuild) {
+  if (r.ok) return r.build == ownBuild ? 0 : handedBuild ? handedBuild : r.build;
+  return r.retry ? 0 : r.build;
 }
 
 }  // namespace fwupdate

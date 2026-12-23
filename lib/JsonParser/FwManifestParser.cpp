@@ -4,7 +4,6 @@
 
 namespace {
 
-constexpr uint64_t MAX_BUILD = 0xFFFFFFFFFFFFULL;
 constexpr uint64_t MAX_SIZE = 0x7FFFFFFF;
 constexpr uint16_t ALL_FIELDS = 0xFF;  // the eight entry fields, one bit each
 
@@ -22,6 +21,14 @@ bool copyChecked(char* dst, size_t cap, const char* src, size_t len, size_t maxL
 
 bool isBase64Char(const char c) {
   return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+}
+
+// Every field is checked again here: StreamingJsonParser drops a value longer
+// than its token buffer without an error, so a callback may never have run.
+// The image name is derived from the signed fields, never taken from `file`.
+bool entryComplete(const fwupdate::Entry& e) {
+  return e.board[0] && e.app[0] && e.version[0] && e.build > 0 && e.size > 0 && strlen(e.sha256) == 64 && e.sig[0] &&
+         fwupdate::imageFileName(e) == e.file;
 }
 
 }  // namespace
@@ -76,7 +83,7 @@ void FwManifestParser::commitEntry() {
   if (!ours) return;
   if (++matches == 1) {
     selected = current;
-    selectedValid = !currentBad && fieldsSeen == ALL_FIELDS;
+    selectedValid = !currentBad && fieldsSeen == ALL_FIELDS && entryComplete(current);
   }
 }
 
@@ -130,8 +137,7 @@ void FwManifestParser::sOnString(void* ctx, const char* value, const size_t len)
            copyChecked(e.sha256, sizeof(e.sha256), value, len, 64, fwupdate::isIdChar);
       break;
     case Key::File:
-      ok = fwupdate::isValidFileName(value, len) &&
-           copyChecked(e.file, sizeof(e.file), value, len, fwupdate::MAX_FILE, fwupdate::isIdChar);
+      ok = copyChecked(e.file, sizeof(e.file), value, len, fwupdate::MAX_FILE, fwupdate::isVersionChar);
       break;
     case Key::Sig:
       ok = copyChecked(e.sig, sizeof(e.sig), value, len, fwupdate::MAX_SIG_B64, isBase64Char);
@@ -153,7 +159,7 @@ void FwManifestParser::sOnNumber(void* ctx, const char* value, const size_t len)
   }
   if (self->depth != 3 || !self->inEntries || key == Key::None) return;
   uint64_t n = 0;
-  if (key == Key::Build && fwupdate::parseDecimal(value, len, MAX_BUILD, n) && n > 0) {
+  if (key == Key::Build && fwupdate::parseDecimal(value, len, fwupdate::MAX_BUILD, n) && n > 0) {
     self->current.build = n;
   } else if (key == Key::Size && fwupdate::parseDecimal(value, len, MAX_SIZE, n) && n > 0) {
     self->current.size = static_cast<uint32_t>(n);

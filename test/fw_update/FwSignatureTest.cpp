@@ -8,6 +8,8 @@
 #include <wolfssl/wolfcrypt/random.h>
 #include <wolfssl/wolfcrypt/sha256.h>
 
+#include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -123,4 +125,26 @@ TEST(FwSignature, ReleaseKeyIsAValidP256Point) {
   EXPECT_EQ(wc_ecc_check_key(&key), 0);
   wc_ecc_free(&key);
   EXPECT_FALSE(verifyEntrySignature(sampleEntry(), RELEASE_PUBLIC_KEY));
+}
+
+TEST(FwSignature, ReleaseKeyMatchesTheContractKeyFile) {
+  // fw-signing-p256.pub.hex of the contract, and the file itself when present.
+  std::string expected = "04d629c019a656ab30e7c7afe990d38b0604fddb1e34fe2d0e4558be8545588a90"
+                         "3f416c2aaa86c30bb44382fd8eafe97d31e111ad7ec1d13ab78b027cd74b7ea3";
+  if (FILE* f = fopen("/scratch/mr_tbot/tmp/ota-design/fw-signing-p256.pub.hex", "r")) {
+    char line[160] = "";
+    if (fgets(line, sizeof(line), f)) {
+      std::string fromFile(line);
+      while (!fromFile.empty() && isspace(static_cast<unsigned char>(fromFile.back()))) fromFile.pop_back();
+      EXPECT_EQ(fromFile, expected);
+    }
+    fclose(f);
+  }
+  std::string actual;
+  char hex[3];
+  for (size_t i = 0; i < PUBLIC_KEY_SIZE; i++) {
+    snprintf(hex, sizeof(hex), "%02x", RELEASE_PUBLIC_KEY[i]);
+    actual += hex;
+  }
+  EXPECT_EQ(actual, expected);
 }
