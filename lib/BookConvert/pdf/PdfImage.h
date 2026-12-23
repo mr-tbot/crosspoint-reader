@@ -9,14 +9,16 @@
 //
 // Two output paths, both producing bytes the reader's own decoders already
 // handle:
-//   * /DCTDecode          -> the embedded JPEG passed through byte-for-byte.
+//   * /DCTDecode          -> the embedded JPEG passed through byte-for-byte, when
+//                            it has 1 or 3 components (the reader's decoder).
 //   * raw / Flate samples -> re-encoded as PNG (lib/BookConvert/PngWriter),
 //                            for /DeviceGray, /DeviceRGB and /Indexed at 1, 2,
 //                            4 or 8 bits per component, plus /ImageMask.
 //
-// Everything else — JPXDecode, CCITTFaxDecode, LZWDecode, DeviceCMYK, Lab,
-// Separation/DeviceN, 16-bit samples, inline BI/ID/EI images — is skipped with
-// one log line per format per conversion, as are images over the size caps below.
+// Everything else — JPXDecode, CCITTFaxDecode, LZWDecode, DeviceCMYK, CMYK or
+// YCCK JPEGs, Lab, Separation/DeviceN, 16-bit samples, inline BI/ID/EI images —
+// is skipped with one log line per format per conversion, as are images over the
+// size caps below.
 // Whether an image is kept depends only on the file: running out of memory below
 // the caps fails the conversion (PdfDoc::failure()) instead of dropping the image.
 // /SMask and /Mask transparency is ignored (the target is a 1-bit e-ink panel).

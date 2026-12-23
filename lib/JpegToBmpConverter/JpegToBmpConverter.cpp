@@ -264,6 +264,12 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
 
   const ScopedCleanup cleanup{[&jpeg]() { jpeg->close(); }};
 
+  // 1 (gray) or 3 (YCbCr) components only: JPEGDEC draws CMYK and YCCK as garbage.
+  if (jpeg->getBpp() != 8 && jpeg->getBpp() != 24) {
+    LOG_ERR("JPG", "Unsupported JPEG (%d bits per pixel, CMYK or YCCK?)", jpeg->getBpp());
+    return false;
+  }
+
   const int srcWidth = jpeg->getWidth();
   const int srcHeight = jpeg->getHeight();
   const bool progressiveDecode = (jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE);

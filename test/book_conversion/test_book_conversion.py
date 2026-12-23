@@ -1841,6 +1841,26 @@ class PdfTests(unittest.TestCase):
         self.assertEqual((width, height, color), (4, 4, 0))
         self.assertEqual(pixels, gray)
 
+    def test_cmyk_jpeg_left_out_and_text_kept(self):
+        def jpeg(components):  # SOI, APP0, SOF0 (8x8, 8-bit), EOI: the converter reads headers only
+            sof = b"\x08\x00\x08\x00\x08" + bytes([components]) + b"".join(
+                bytes([i + 1, 0x11, 0]) for i in range(components))
+            return (b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+                    b"\xff\xc0" + struct.pack(">H", 2 + len(sof)) + sof + b"\xff\xd9")
+        ycc, cmyk = jpeg(3), jpeg(4)
+        images = {0: [("Im1", b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB "
+                                b"/BitsPerComponent 8 /Filter /DCTDecode", ycc),
+                      ("Im2", b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK "
+                                b"/BitsPerComponent 8 /Filter /DCTDecode /Decode [1 0 1 0 1 0 1 0]", cmyk)],
+                  1: [("Im3", b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK "
+                                b"/BitsPerComponent 8 /Filter /DCTDecode", cmyk)]}
+        src = self.write("cmyk.pdf", build_pdf(self.PAGES[:2], images=images))
+        cache = os.path.join(self.dir, "cache")
+        self.assertEqual(convert(src, cache)["result"], "Ok")
+        _, texts, _, imgs = check_epub(self, os.path.join(cache, "converted.epub"))
+        self.assertEqual(list(imgs.values()), [ycc])
+        self.assertEqual(" ".join(texts).split(), " ".join(sum(self.PAGES[:2], [])).split())
+
     def test_image_only_pdf_converts(self):
         gray = bytes(16)
         images = {0: [("Im1", b"<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray "

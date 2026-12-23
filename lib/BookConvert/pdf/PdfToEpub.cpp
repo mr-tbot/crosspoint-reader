@@ -313,8 +313,8 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
     if (written != ConvertResult::Ok) return written;
     return zip->cancelled() ? ConvertResult::Cancelled : zipFailure();
   }
-  LOG_INF("PDF", "converted: %u pages -> %u chapters, %u images", (unsigned)pageCount, (unsigned)chapters.size(),
-          (unsigned)imgs.entries.size());
+  LOG_INF("PDF", "converted: %u pages -> %u chapters, %u images, %u left out", (unsigned)pageCount,
+          (unsigned)chapters.size(), (unsigned)imgs.entries.size(), (unsigned)imgs.failedCount);
   chapterCount = static_cast<uint32_t>(chapters.size());
   return ConvertResult::Ok;
 }
