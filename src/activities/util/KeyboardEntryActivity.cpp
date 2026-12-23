@@ -1142,6 +1142,8 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.digitLabelOffsetX = 0;
   props.labelText.font = fui::GfxRendererTarget::FONT_SMALL;
   props.controlText = props.labelText;
+  // 20 px keys have no room for a corner hint above the label ('@' sat on '2').
+  props.altHintsOnlyWhereTheyFit = true;
 #endif
   props.gap = props.rowGap = static_cast<int16_t>(keyboardGap(metrics));
   if (urlPanel) props.uniformKeyWidth = false;  // Shortcut rows stretch independently.

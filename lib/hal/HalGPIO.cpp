@@ -414,7 +414,15 @@ bool HalGPIO::wasTouchActivity() const {
 }
 
 void HalGPIO::setSharedConfirmPowerShortPressEmitsPower(const bool enabled) {
+#if FREEINK_DEVICE_MURPHY
+  // OK is the Murphy M3's select key: a short press must stay Confirm. As power
+  // it would turn every OK click into Back (SharedKeyBack) and leave nothing to
+  // select with, while sleep still takes the 1.5 s hold.
+  (void)enabled;
+  InputManager::setSharedConfirmPowerShortPressEmitsPower(false);
+#else
   InputManager::setSharedConfirmPowerShortPressEmitsPower(enabled);
+#endif
 }
 
 bool HalGPIO::hasEdgeSideButtons() const {

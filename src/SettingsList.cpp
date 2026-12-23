@@ -195,7 +195,10 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                          "longPressButtonBehavior", StrId::STR_CAT_CONTROLS));
   emit(buildLongPressMenuSetting());
   if (CrossPointSettings::hasPowerDoubleClick()) emit(buildDoublePowerButtonSetting());
+#if !FREEINK_DEVICE_MURPHY
+  // The Murphy M3's power key is OK: a short press always selects (HalGPIO).
   emit(buildShortPowerButtonSetting());
+#endif
   // Always persisted; isHiddenOnDevice() hides it when the IMU probe fails.
   emit(SettingInfo::Enum(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn,
                          {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED}, "tiltPageTurn",
