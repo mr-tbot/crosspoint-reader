@@ -505,6 +505,25 @@ void BaseTheme::drawHeader(const GfxRenderer& renderer, Rect rect, const char* t
     props.styles.normal.border = fui::Paint::solid(fui::Color::Black);
     props.styles.normal.borderWidth = tokens.headerUnderline;
   }
+  // The title comes first. A right label that would squeeze it (the version
+  // string in Settings on a 240 px panel) is cut to the room the whole title
+  // leaves, and left out when that room holds only a few characters.
+  std::string fittedRightLabel;
+  if (title != nullptr && subtitle != nullptr) {
+    const int titleWidth = ui.target.inkBounds(props.titleText.font, title, props.titleText).width;
+    constexpr int gap = 12;
+    const int leading = props.leadingIcon ? 4 + backBtnSize : 0;
+    const int room = props.titleText.align == fui::TextAlign::Left
+                         ? band.width - 2 * props.sidePadding - leading - titleWidth - gap
+                         : (band.width - titleWidth) / 2 - props.sidePadding - gap;
+    if (renderer.getTextWidth(SMALL_FONT_ID, subtitle) > room) {
+      constexpr int fewCharacters = 48;
+      if (room >= fewCharacters) {
+        fittedRightLabel = renderer.truncatedText(SMALL_FONT_ID, subtitle, room, EpdFontFamily::REGULAR);
+      }
+      props.rightLabel = fittedRightLabel.empty() ? nullptr : fittedRightLabel.c_str();
+    }
+  }
   fui::header(ui.frame, band, props);
 }
 

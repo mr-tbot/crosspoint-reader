@@ -287,37 +287,68 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
     auto titleLines = renderer.wrappedText(UI_12_FONT_ID, book.title.c_str(), textWidth, 3, EpdFontFamily::BOLD);
 
     auto author = renderer.truncatedText(UI_10_FONT_ID, book.author.c_str(), textWidth);
-    const int titleLineHeight = renderer.getLineHeight(UI_12_FONT_ID);
+    int titleFont = UI_12_FONT_ID;
+    int titleLineHeight = renderer.getLineHeight(titleFont);
     const int smallLineHeight = renderer.getLineHeight(UI_10_FONT_ID);
-    const int titleBlockHeight = titleLineHeight * static_cast<int>(titleLines.size());
-    const int authorHeight = book.author.empty() ? 0 : smallLineHeight * 3 / 2;
-    constexpr int progressGap = 12;
     constexpr int barGap = 2;
     constexpr int barHeight = 4;
     const bool showProgress =
         progress >= 0 && textWidth >= renderer.getTextWidth(UI_10_FONT_ID, "100%", EpdFontFamily::BOLD);
-    const int progressHeight = showProgress ? progressGap + smallLineHeight + barGap + barHeight : 0;
-    const int totalBlockHeight = titleBlockHeight + authorHeight + progressHeight;
-    int titleY = tileY + tileHeight / 2 - totalBlockHeight / 2;
+
+    // Fit the block to the tile. Where the tile is tall everything has room. On a
+    // short tile (the 240 x 320 panels) the percentage moves beside its bar, then
+    // the author goes, then the title takes the small font, then it loses lines:
+    // nothing may leave the tile.
+    const int roomHeight = tileHeight;  // line heights carry their own leading
+    int titleCount = static_cast<int>(titleLines.size());
+    bool showAuthor = !book.author.empty();
+    bool labelBesideBar = false;
+    const auto progressHeight = [&] {
+      if (!showProgress) return 0;
+      return labelBesideBar ? barGap + smallLineHeight : 12 + smallLineHeight + barGap + barHeight;
+    };
+    const auto blockHeight = [&] {
+      return titleLineHeight * titleCount + (showAuthor ? smallLineHeight * 3 / 2 : 0) + progressHeight();
+    };
+    if (blockHeight() > roomHeight) labelBesideBar = true;
+    if (blockHeight() > roomHeight) showAuthor = false;
+    if (blockHeight() > roomHeight) {
+      titleFont = UI_10_FONT_ID;
+      titleLineHeight = smallLineHeight;
+      titleLines = renderer.wrappedText(titleFont, book.title.c_str(), textWidth, 3, EpdFontFamily::BOLD);
+      titleCount = static_cast<int>(titleLines.size());
+    }
+    while (blockHeight() > roomHeight && titleCount > 1) --titleCount;
+    if (titleCount < static_cast<int>(titleLines.size())) {
+      titleLines = renderer.wrappedText(titleFont, book.title.c_str(), textWidth, titleCount, EpdFontFamily::BOLD);
+    }
+
+    int titleY = tileY + tileHeight / 2 - blockHeight() / 2;
     const int textX = tileX + hPaddingInSelection + coverWidth + LyraMetrics::values.verticalSpacing;
     for (const auto& line : titleLines) {
-      renderer.drawText(UI_12_FONT_ID, textX, titleY, line.c_str(), true, EpdFontFamily::BOLD);
+      renderer.drawText(titleFont, textX, titleY, line.c_str(), true, EpdFontFamily::BOLD);
       titleY += titleLineHeight;
     }
-    if (!book.author.empty()) {
+    if (showAuthor) {
       titleY += smallLineHeight / 2;
       renderer.drawText(UI_10_FONT_ID, textX, titleY, author.c_str(), true);
       titleY += smallLineHeight;
     }
     if (showProgress) {
-      const int progressY = titleY + progressGap;
+      const int progressY = titleY + (labelBesideBar ? barGap : 12);
       char label[12];
       snprintf(label, sizeof(label), "%d%%", progress);
       renderer.drawText(UI_10_FONT_ID, textX, progressY, label, true, EpdFontFamily::BOLD);
-      const int barY = progressY + smallLineHeight + barGap;
-      renderer.drawRect(textX, barY, textWidth, barHeight);
-      renderer.fillRect(textX + 1, barY + 1, textWidth - 2, barHeight - 2, false);
-      renderer.fillRect(textX + 1, barY + 1, (textWidth - 2) * progress / 100, barHeight - 2);
+      int barX = textX;
+      int barY = progressY + smallLineHeight + barGap;
+      if (labelBesideBar) {
+        barX += renderer.getTextWidth(UI_10_FONT_ID, "100%", EpdFontFamily::BOLD) + 4;
+        barY = progressY + (smallLineHeight - barHeight) / 2;
+      }
+      const int barWidth = textX + textWidth - barX;
+      renderer.drawRect(barX, barY, barWidth, barHeight);
+      renderer.fillRect(barX + 1, barY + 1, barWidth - 2, barHeight - 2, false);
+      renderer.fillRect(barX + 1, barY + 1, (barWidth - 2) * progress / 100, barHeight - 2);
     }
   } else {
     drawEmptyRecents(renderer, rect);
