@@ -13,10 +13,10 @@
 namespace fui = freeink::ui;
 
 void RecentBooksActivity::onEnter() {
-  UiListActivity::onEnter();
   // Files deleted since the last visit leave the list here (the store also prunes in addBook).
   if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
-  loadBooks();
+  loadBooks();  // before the base requests the first render
+  UiListActivity::onEnter();
 }
 
 void RecentBooksActivity::onExit() {
