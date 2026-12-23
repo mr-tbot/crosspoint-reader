@@ -191,8 +191,9 @@ constexpr ThemeMetrics scaledMetrics(ThemeMetrics m) {
     *v = scaledTouchDim(*v);
   }
   if (m.capsuleRadius != 255) m.capsuleRadius = scaledDim(m.capsuleRadius);
-#if CROSSPOINT_SMALL_PANEL
+#if CROSSPOINT_SMALL_PANEL && !FREEINK_DEVICE_MURPHY
   // Black-and-white panels: the light pill is a dot pattern under 6-8 pt text.
+  // The Murphy M3 keeps the pill its earlier firmware drew.
   if (m.listSelectionStyle == 1) m.listSelectionStyle = 0;  // invert fill
 #endif
   const int tileCap = homeTileCap(m);
@@ -355,7 +356,12 @@ class BaseTheme {
                                       freeink::ui::HeaderProps& props);
   // Shared clock/battery positioning copied from Lyra (all themes),
   // without changing the header or content height.
+#if FREEINK_DEVICE_MURPHY
+  // Lyra's topPadding on this board (LyraTheme.h), so headers keep their full height there.
+  static constexpr int HEADER_STATUS_TOP = scaledDim(5);
+#else
   static constexpr int HEADER_STATUS_TOP = scaledDim(10);
+#endif
   static constexpr int HEADER_STATUS_HEIGHT = 20;
   static constexpr int HEADER_STATUS_EDGE_INSET = scaledDim(22);
   static int headerStatusInset();

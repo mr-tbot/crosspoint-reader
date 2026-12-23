@@ -4,9 +4,19 @@
 
 class GfxRenderer;
 
+// Murphy M3: the header top padding, keyboard keys and tab bar of its earlier firmware.
+constexpr ThemeMetrics murphyLyraMetrics(ThemeMetrics m) {
+#if FREEINK_DEVICE_MURPHY
+  m.topPadding = scaledDim(5);
+  m.keyboardKeyHeight = scaledTouchDim(48);
+  m.tabBarHeight = 28;
+#endif
+  return m;
+}
+
 // Lyra theme metrics (zero runtime cost)
 namespace LyraMetrics {
-constexpr ThemeMetrics values = scaledMetrics({.batteryWidth = 16,
+constexpr ThemeMetrics values = murphyLyraMetrics(scaledMetrics({.batteryWidth = 16,
                                  .batteryHeight = 12,
                                  // Shared anchor for every header band, including the cover-grid
                                  // home's status band; roomy enough that the strip clears the edge.
@@ -75,7 +85,7 @@ constexpr ThemeMetrics values = scaledMetrics({.batteryWidth = 16,
                                  .textFieldLineEndOffset = 0,
                                  .controlRadius = 6,
                                  .sheetRadius = 6,
-                                 .capsuleRadius = 6});
+                                 .capsuleRadius = 6}));
 }  // namespace LyraMetrics
 
 class LyraTheme : public BaseTheme {

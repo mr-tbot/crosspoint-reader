@@ -292,8 +292,9 @@ void HomeActivity::onEnter() {
                        : slot == HomeMenuItem::OPDS_BROWSER ? CoverGridHomeUi::SlotTab::OPDS
                                                             : CoverGridHomeUi::SlotTab::NONE,
                        hasContinueReading);
-  } else if (hasContinueReading &&
+  } else if (hasContinueReading && !FREEINK_DEVICE_MURPHY &&
              (SETTINGS.uiTheme == CrossPointSettings::LYRA || SETTINGS.uiTheme == CrossPointSettings::COVER_GRID)) {
+    // The Murphy M3's tile shows title and author only, as its earlier firmware did.
     continueReadingProgress = loadBookProgress(recentBooks.front().path);
   }
 
@@ -489,10 +490,24 @@ void HomeActivity::loop() {
   const int recentCount = std::min(static_cast<int>(recentBooks.size()), coverColumnCount);
   const int coverColumnWidth = (content.width - 2 * metrics.contentSidePadding) / coverColumnCount;
   int touchedBook = -1;
-  const auto coverTouch = mappedInput.colTouch(touchedBook, content.x + metrics.contentSidePadding, coverColumnWidth,
-                                               recentCount, metrics.homeTopPadding,
-                                               metrics.homeTopPadding + metrics.homeCoverTileHeight, coverColumnWidth);
+#if FREEINK_DEVICE_MURPHY
+  // As the earlier Murphy firmware: the tile takes taps across the full width, side margins included.
+  const int coverLeft = coverColumnCount == 1 ? content.x : content.x + metrics.contentSidePadding;
+  const int coverStep = coverColumnCount == 1 ? content.width : coverColumnWidth;
+#else
+  const int coverLeft = content.x + metrics.contentSidePadding;
+  const int coverStep = coverColumnWidth;
+#endif
+  const auto coverTouch = mappedInput.colTouch(touchedBook, coverLeft, coverStep, recentCount, metrics.homeTopPadding,
+                                               metrics.homeTopPadding + metrics.homeCoverTileHeight, coverStep);
   if (coverTouch != MappedInputManager::RowTouch::None) {
+#if FREEINK_DEVICE_MURPHY
+    // The earlier Murphy firmware's touch-down highlight: the finger's target turns gray first.
+    if (coverTouch == MappedInputManager::RowTouch::Down && selectorIndex != touchedBook) {
+      selectorIndex = touchedBook;
+      requestUpdate();
+    }
+#endif
     // No touch-down highlight: repainting it cost a full panel refresh before
     // the tap's own. The tap selects and activates in one refresh.
     if (coverTouch != MappedInputManager::RowTouch::Down) {
@@ -515,6 +530,12 @@ void HomeActivity::loop() {
   if (menuTouch != MappedInputManager::RowTouch::None) {
     const int touchedIndex =
         metrics.homeContinueReadingInMenu ? menuRow : menuRow + static_cast<int>(recentBooks.size());
+#if FREEINK_DEVICE_MURPHY
+    if (menuTouch == MappedInputManager::RowTouch::Down && selectorIndex != touchedIndex) {
+      selectorIndex = touchedIndex;
+      requestUpdate();
+    }
+#endif
     if (menuTouch != MappedInputManager::RowTouch::Down) {  // no touch-down highlight, as above
       selectorIndex = touchedIndex;
       haptic_feedback::touchAction();

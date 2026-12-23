@@ -273,8 +273,9 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
     int textWidth = tileWidth - 2 * hPaddingInSelection - LyraMetrics::values.verticalSpacing - coverWidth;
 
     if (bookSelected) {
-#if CROSSPOINT_SMALL_PANEL
+#if CROSSPOINT_SMALL_PANEL && !FREEINK_DEVICE_MURPHY
       // Black-and-white panels: an outline, not the gray dot pattern under the title.
+      // The Murphy M3 keeps the gray of its earlier firmware.
       renderer.drawRoundedRect(tileX, tileY, tileWidth, LyraMetrics::values.homeCoverHeight + 2 * hPaddingInSelection,
                                2, cornerRadius, true);
 #else
@@ -382,8 +383,9 @@ void LyraTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
     const bool selected = selectedIndex == i;
 
     if (selected) {
-#if CROSSPOINT_SMALL_PANEL
+#if CROSSPOINT_SMALL_PANEL && !FREEINK_DEVICE_MURPHY
       // Black-and-white panels: the gray is a dot pattern that eats small text; outline instead.
+      // The Murphy M3 keeps the gray of its earlier firmware.
       renderer.drawRoundedRect(tileRect.x, tileRect.y, tileRect.width, tileRect.height, 2, cornerRadius, true);
 #else
       renderer.fillRoundedRect(tileRect.x, tileRect.y, tileRect.width, tileRect.height, cornerRadius, Color::LightGray);

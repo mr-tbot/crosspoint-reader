@@ -11,7 +11,11 @@
 namespace fui = freeink::ui;
 
 namespace {
+#if FREEINK_DEVICE_MURPHY
+constexpr int16_t TOUCH_TAB_BAR_HEIGHT = 28;  // the earlier Murphy firmware's tab bar
+#else
 constexpr int16_t TOUCH_TAB_BAR_HEIGHT = scaledTouchDim(50);
+#endif
 }
 
 UiTabListActivity::UiTabListActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -129,8 +133,9 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
     tabProps.contentInset = fui::Insets{2, 0, 2, 0};
   } else {
     tabProps.text = screen.theme().smallText;
-#if CROSSPOINT_SMALL_PANEL
+#if CROSSPOINT_SMALL_PANEL && !FREEINK_DEVICE_MURPHY
     // Four tabs share 240 px: labels take the 6 pt status face (FONT_LABEL).
+    // The Murphy M3 keeps the UI face of its earlier firmware's tabs.
     tabProps.text.font = fui::GfxRendererTarget::FONT_LABEL;
 #endif
     tabProps.gap = static_cast<int16_t>(metrics.tabSpacing);
@@ -175,8 +180,9 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
     tabStyles.selected.foreground = fui::Paint::solid(fui::Color::White);
     tabStyles.selected.radius = screen.theme().listRowRadius;
   } else {
-#if CROSSPOINT_SMALL_PANEL
+#if CROSSPOINT_SMALL_PANEL && !FREEINK_DEVICE_MURPHY
     // Black-and-white panels: the underline alone, no dot pattern under the label.
+    // The Murphy M3 keeps the gray box of its earlier firmware.
     tabStyles.selected.background = fui::Paint::none();
 #else
     tabStyles.selected.background = fui::Paint::dither(fui::Color::LightGray);
@@ -200,7 +206,7 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
   // band plain in both states.
   // Not on the black-and-white small panels: the wash is a dot pattern under the
   // unselected labels there; the solid pill alone marks the focused band.
-  if (tabsFocused && !metrics.tabPillFullSlot && !CROSSPOINT_SMALL_PANEL) {
+  if (tabsFocused && !metrics.tabPillFullSlot && (!CROSSPOINT_SMALL_PANEL || FREEINK_DEVICE_MURPHY)) {
     screen.target().fill(tabRect, fui::Paint::dither(fui::Color::LightGray));
   }
   // Leave space on both sides of the tab labels and selection highlights.
