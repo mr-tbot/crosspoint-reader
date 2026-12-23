@@ -791,8 +791,11 @@ void setup() {
   // (the default), it panics within a minute whenever the other core does real
   // work; with modem sleep off it is stable. A plain Arduino sketch does the same.
   const auto modemSleepOff = [](arduino_event_id_t, arduino_event_info_t) {
-    // setSleep() also sets the mode the core re-applies at each station start;
-    // the direct call covers the access point, where setSleep() only caches it.
+    // Power save applies to the station only; an access point never uses modem
+    // sleep. setSleep() records the mode the core applies at each station start
+    // (and applies it now if the station has started); the direct call sets the
+    // driver's mode at once, also on an access point start, where setSleep()
+    // only records it.
     WiFi.setSleep(false);
     const esp_err_t err = esp_wifi_set_ps(WIFI_PS_NONE);
     if (err != ESP_OK) LOG_ERR("WIFI", "Modem sleep off failed: %d", err);
