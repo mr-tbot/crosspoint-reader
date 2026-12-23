@@ -2,6 +2,7 @@
 
 #include "activities/Activity.h"
 #include "components/OptionPopup.h"
+#include "network/FwAutoUpdater.h"
 #include "network/OtaUpdater.h"
 
 class OtaUpdateActivity : public Activity {
@@ -21,7 +22,11 @@ class OtaUpdateActivity : public Activity {
 
   State state = WIFI_SELECTION;
   unsigned int lastUpdaterPercentage = UNINITIALIZED_PERCENTAGE;
+#if TBOT_FW_OTA
+  FwAutoUpdater updater;
+#else
   OtaUpdater updater;
+#endif
   // Optional detail line shown under the generic "Update failed" heading.
   // Points into the i18n string table (flash-resident, so no lifetime concern);
   // nullptr means no extra detail.

@@ -229,6 +229,15 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            "removeReadBooksFromRecents", StrId::STR_CAT_SYSTEM));
   emit(SettingInfo::Toggle(StrId::STR_MOVE_FINISHED_TO_READ, &CrossPointSettings::moveFinishedToReadFolder,
                            "moveFinishedToReadFolder", StrId::STR_CAT_SYSTEM));
+// The board check lets scripts/gen_i18n.py drop these strings on other boards.
+#if FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_TDECK_PRO_V10
+#if TBOT_FW_OTA
+  emit(SettingInfo::Toggle(StrId::STR_FW_AUTO_UPDATE, &CrossPointSettings::fwAutoUpdate, "fwAutoUpdate",
+                           StrId::STR_CAT_SYSTEM));
+  emit(SettingInfo::String(StrId::STR_FW_UPDATE_SERVER, &SETTINGS.fwUpdateUrl[0], sizeof(SETTINGS.fwUpdateUrl),
+                           "fwUpdateUrl", StrId::STR_CAT_SYSTEM));
+#endif
+#endif
 
   // OPDS download options: category-less, so neither the device Settings
   // screen nor the web settings cards list them; both OPDS server screens do.

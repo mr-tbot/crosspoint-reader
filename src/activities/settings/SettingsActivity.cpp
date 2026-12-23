@@ -35,6 +35,7 @@
 #include "StatusBarSettingsActivity.h"
 #include "TextSettingsActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #if FREEINK_DEVICE_MURPHY
 #include "activities/util/FrontlightPanelActivity.h"
 #endif
@@ -43,6 +44,7 @@
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
 #include "fontIds.h"
+#include "network/FwAutoUpdater.h"
 #include "util/PluginEvents.h"
 
 namespace fui = freeink::ui;
@@ -214,6 +216,14 @@ void SettingsActivity::rebuildSettings() {
   addAction(SettingsSection::Network, StrId::STR_OPDS_SERVERS, SettingAction::OPDSBrowser);
   addAction(SettingsSection::Network, StrId::STR_PLUGINS, SettingAction::Plugins);
 
+  // This fork updates from its own signed manifest (FwAutoUpdater), never from
+  // upstream's GitHub release, which would replace it with upstream's build.
+  // The board check lets scripts/gen_i18n.py drop the string on other boards.
+#if FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_TDECK_PRO_V10
+#if TBOT_FW_OTA
+  addAction(SettingsSection::General, StrId::STR_FW_CHECK_NOW, SettingAction::CheckForUpdates);
+#endif
+#endif
   // OTA fetches this board's own release asset (see OtaUpdater); boards whose
   // asset isn't published yet just report no update available. The Picco's
   // stock layout has one app slot (partitions_picco.csv), so it cannot update
@@ -221,7 +231,9 @@ void SettingsActivity::rebuildSettings() {
   // app slot belongs to another firmware and the flasher refuses it.
 #if !CROSSPOINT_HOSTED_APP
   if (!BoardConfig::isPicco()) {
+#if !TBOT_FW_OTA
     addAction(SettingsSection::General, StrId::STR_CHECK_UPDATES, SettingAction::CheckForUpdates);
+#endif
     addAction(SettingsSection::General, StrId::STR_SD_FIRMWARE_UPDATE, SettingAction::SdFirmwareUpdate);
   }
 #endif
@@ -318,6 +330,25 @@ void SettingsActivity::toggleSelectedSetting() {
     return;
   }
 
+#if TBOT_FW_OTA
+  // The update server URL is the only string row on the device screen.
+  if (setting.type == SettingType::STRING && setting.stringOffset) {
+    char* field = reinterpret_cast<char*>(&SETTINGS) + setting.stringOffset;
+    const size_t maxLen = setting.stringMaxLen - 1;
+    startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, I18N.get(setting.nameId),
+                                                                   field, maxLen, InputType::Url),
+                           [this, field, maxLen](const ActivityResult& result) {
+                             if (!result.isCancelled) {
+                               const auto& kb = std::get<KeyboardResult>(result.data);
+                               strncpy(field, kb.text.c_str(), maxLen);
+                               field[maxLen] = '\0';
+                               SETTINGS.saveToFile();
+                             }
+                             requestUpdate();
+                           });
+    return;
+  }
+#endif
   if (setting.type == SettingType::TOGGLE && setting.valuePtr != nullptr) {
     // Toggle the boolean value using the member pointer
     const bool currentValue = SETTINGS.*(setting.valuePtr);
@@ -678,6 +709,15 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
     return name[0] == '\0' ? tr(STR_DEFAULT_VALUE) : name;
   }
   if (setting.action == SettingAction::Plugins) return SETTINGS.pluginsEnabled ? tr(STR_ENABLED) : tr(STR_DISABLED);
+#if TBOT_FW_OTA
+  if (setting.action == SettingAction::CheckForUpdates) {
+    const char* text = FwAutoUpdater::lastStatusText();
+    return text ? text : "";
+  }
+  if (setting.type == SettingType::STRING && setting.stringOffset) {
+    return reinterpret_cast<const char*>(&SETTINGS) + setting.stringOffset;
+  }
+#endif
   if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
     // Guard like the valueGetter branch below: a corrupt/migrated settings
     // byte must not index past the enum table.
@@ -751,7 +791,8 @@ void SettingsActivity::drawFooter() {
   const int selected = nav.selected;
   const bool picker =
       selected >= 0 && selected < static_cast<int>(settings.size()) &&
-      (settings[selected].type == SettingType::ACTION || settings[selected].nameId == StrId::STR_TIME_TO_SLEEP);
+      (settings[selected].type == SettingType::ACTION || settings[selected].type == SettingType::STRING ||
+       settings[selected].nameId == StrId::STR_TIME_TO_SLEEP);
   const auto labels =
       mappedInput.mapLabels(tr(STR_BACK), picker ? tr(STR_SELECT) : tr(STR_TOGGLE), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

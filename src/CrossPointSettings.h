@@ -391,6 +391,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t pluginHubPromptHidden = 0;
   // Show hidden files/directories (starting with '.') in the file browser (0 = hidden, 1 = show)
   uint8_t showHiddenFiles = 0;
+#if TBOT_FW_OTA
+  // Automatic firmware update on the way to sleep (FwAutoUpdater), and the
+  // folder that serves manifest.json and the images.
+  uint8_t fwAutoUpdate = 1;
+  char fwUpdateUrl[128] = "https://10.0.0.20:8097/fw/";
+#endif
   // Show each file's extension at the end of its row in the file browser (0 = hide, 1 = show)
   uint8_t showFileExtensions = 1;
   // Show the title and author read from inside each book rather than its

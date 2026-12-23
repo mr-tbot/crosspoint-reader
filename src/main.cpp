@@ -58,6 +58,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
+#include "network/FwAutoUpdater.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
@@ -581,6 +582,18 @@ static void syncBookOnSleep(const bool allowNetwork) {
   syncEngine::syncOnSleep();
 }
 
+#if TBOT_FW_OTA
+// Automatic firmware update: after the progress sync, while Wi-Fi may be up.
+// At most every 6 hours and only with enough battery (FwAutoUpdater). Murphy
+// installs into its other slot and sleeps as planned; a Launcher build
+// restarts into the updater app instead.
+static void updateFirmwareOnSleep(const bool allowNetwork) {
+  if (!allowNetwork || !FwAutoUpdater::automaticCheckDue()) return;
+  if (!joinWifiForSleep(false)) return;
+  FwAutoUpdater::runAutomatic();
+}
+#endif
+
 #if FREEINK_DEVICE_PICCO
 // Charge strip along the bottom of the retained sleep screen.
 static void drawSleepChargeStrip(const bool charging, const uint16_t percent) {
@@ -661,6 +674,9 @@ void enterDeepSleep(bool fromTimeout = false) {
   }
 
   syncBookOnSleep(bluetoothStopped);
+#if TBOT_FW_OTA
+  updateFirmwareOnSleep(bluetoothStopped);
+#endif
 
   // Tear down WiFi so the modem power domain isn't held alive across deep sleep.
   // Wake from deep sleep is effectively a chip reset, so no state needs to survive.
@@ -882,6 +898,9 @@ void setup() {
   OPDS_STORE.loadFromFile();
   OPDS_TOKENS.loadFromFile();
   LCP_PASSPHRASES.loadFromFile();
+#if TBOT_FW_OTA
+  FwAutoUpdater::onBoot();
+#endif
   UITheme::getInstance().reload();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
   pluginevents::refreshSubscriptions();

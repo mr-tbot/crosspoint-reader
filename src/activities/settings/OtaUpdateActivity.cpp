@@ -27,6 +27,16 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
   }
   requestUpdateAndWait();
 
+#if TBOT_FW_OTA
+  const auto status = updater.check();
+  if (status != FwAutoUpdater::Status::Available) {
+    FwAutoUpdater::recordStatus(status);
+    RenderLock lock(*this);
+    failedDetail = FwAutoUpdater::statusText(status);
+    state = status == FwAutoUpdater::Status::UpToDate ? NO_UPDATE : FAILED;
+    return;
+  }
+#else
   const auto res = updater.checkForUpdate();
   // NO_UPDATE here means the release carries no firmware asset for this board
   // (expected until per-board assets are published) — not a failure.
@@ -55,6 +65,7 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
     }
     return;
   }
+#endif
 
   {
     RenderLock lock(*this);
@@ -193,6 +204,21 @@ void OtaUpdateActivity::runUpdateInstall() {
     state = UPDATE_IN_PROGRESS;
   }
   requestUpdateAndWait();
+#if TBOT_FW_OTA
+  // A Launcher build restarts into the updater app here and does not return.
+  const auto status =
+      updater.install([](void* ctx) { static_cast<OtaUpdateActivity*>(ctx)->requestUpdate(true); }, this);
+  FwAutoUpdater::recordStatus(status);
+  if (status != FwAutoUpdater::Status::Installed) {
+    {
+      RenderLock lock(*this);
+      failedDetail = FwAutoUpdater::statusText(status);
+      state = FAILED;
+    }
+    requestUpdate();
+    return;
+  }
+#else
   const auto res = updater.installUpdate(
       [](void* ctx) {
         // immediate=true notifies the render task directly. The default deferred path only
@@ -212,6 +238,7 @@ void OtaUpdateActivity::runUpdateInstall() {
     requestUpdate();
     return;
   }
+#endif
 
   {
     RenderLock lock(*this);

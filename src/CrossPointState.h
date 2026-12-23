@@ -21,6 +21,15 @@ class CrossPointState : public PersistableStore<CrossPointState> {
   uint8_t readerActivityLoadCount = 0;
   bool lastSleepFromReader = false;
   bool showBootScreen = true;
+#if TBOT_FW_OTA
+  // Automatic firmware update (FwAutoUpdater): time of the last check (trusted
+  // epoch, 1 when the clock was unknown), the last FwAutoUpdater::Status, the
+  // build the updater app failed, and a build that waits for the updater app.
+  int64_t fwLastCheck = 0;
+  uint8_t fwStatus = 0;
+  uint64_t fwFailedBuild = 0;
+  uint64_t fwHeldBuild = 0;
+#endif
 
   static const char* getFilePath() { return "/.crosspoint/state.json"; }
   void toJson(JsonDocument& doc) const;

@@ -45,6 +45,12 @@ void CrossPointState::toJson(JsonDocument& doc) const {
   doc["readerActivityLoadCount"] = readerActivityLoadCount;
   doc["lastSleepFromReader"] = lastSleepFromReader;
   doc["showBootScreen"] = showBootScreen;
+#if TBOT_FW_OTA
+  doc["fwLastCheck"] = fwLastCheck;
+  doc["fwStatus"] = fwStatus;
+  doc["fwFailedBuild"] = fwFailedBuild;
+  doc["fwHeldBuild"] = fwHeldBuild;
+#endif
 }
 
 bool CrossPointState::fromJson(JsonVariantConst doc) {
@@ -59,5 +65,11 @@ bool CrossPointState::fromJson(JsonVariantConst doc) {
   readerActivityLoadCount = doc["readerActivityLoadCount"] | static_cast<uint8_t>(0);
   lastSleepFromReader = doc["lastSleepFromReader"] | false;
   showBootScreen = doc["showBootScreen"] | true;
+#if TBOT_FW_OTA
+  fwLastCheck = doc["fwLastCheck"] | static_cast<int64_t>(0);
+  fwStatus = doc["fwStatus"] | static_cast<uint8_t>(0);
+  fwFailedBuild = doc["fwFailedBuild"] | static_cast<uint64_t>(0);
+  fwHeldBuild = doc["fwHeldBuild"] | static_cast<uint64_t>(0);
+#endif
   return true;
 }
