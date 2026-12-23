@@ -262,6 +262,33 @@ TEST_F(ImageScalingTest, PixelCacheFromBeforeTheCacheVersionIsIgnored) {
   EXPECT_GT(renderer.placeholders, 0u);
 }
 
+// SCALING_JPEG without the EOI and its last 38 data bytes: JPEGDEC draws MCU rows 0
+// and 1 and stops in row 2. The converter keeps them and draws the rest white, so the
+// pixel cache, where rows never drawn read back black, matches the screen.
+TEST_F(ImageScalingTest, TruncatedJpegKeepsItsRowsAndDrawsTheRestWhite) {
+  FileTest::files["whole.jpg"] = {std::begin(SCALING_JPEG), std::end(SCALING_JPEG)};
+  FileTest::files["cut.jpg"] = {std::begin(SCALING_JPEG), std::end(SCALING_JPEG) - 40};
+  const size_t stride = (WIDTH + 3) / 4;
+  for (const auto mode : {GfxRenderer::BW, GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+    SCOPED_TRACE(mode);
+    renderer.mode = mode;
+    JpegToFramebufferConverter jpg;
+    FileTest::files.erase(config.cachePath);
+    ASSERT_TRUE(jpg.decodeToFramebuffer("whole.jpg", renderer, config));
+    const Bytes whole = FileTest::files.at(config.cachePath);
+    FileTest::files.erase(config.cachePath);
+    resetFrame();
+    ASSERT_TRUE(jpg.decodeToFramebuffer("cut.jpg", renderer, config));
+    const Bytes cut = FileTest::files.at(config.cachePath);
+    ASSERT_EQ(cut.size(), whole.size());
+    EXPECT_TRUE(std::equal(cut.begin(), cut.begin() + 4 + 16 * stride, whole.begin()));  // rows 0-15
+    const auto level = [&](int x, int y) { return (cut[4 + y * stride + x / 4] >> (6 - 2 * (x % 4))) & 3; };
+    for (int y = 16; y < HEIGHT; ++y)
+      for (int x = 0; x < WIDTH; ++x) ASSERT_EQ(level(x, y), 3) << x << "," << y;
+    EXPECT_EQ(frame, expectedFrame(level));
+  }
+}
+
 // JPEG segments for the frame-header tests. The hostile counts come from a review of the
 // 4-component change: an Nf over 4 overran JPEGDEC's 4-entry component table inside open().
 Bytes segment(uint8_t marker, const Bytes& payload) {

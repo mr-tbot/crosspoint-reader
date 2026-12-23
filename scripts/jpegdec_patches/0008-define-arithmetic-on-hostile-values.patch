@@ -1,0 +1,242 @@
+From 5666266dad3e883fcb0d394d5cbb2334064f9a41 Mon Sep 17 00:00:00 2001
+From: TBOT <mr_tbot@mr-tbot.com>
+Date: Wed, 23 Dec 2026 00:18:09 -0800
+Subject: [PATCH] fix: define JPEGDEC arithmetic on hostile values
+
+Signed int overflows, undefined behavior with no memory effect,
+reachable with out-of-range values from the file:
+
+- open(): the EXIF thumbnail offset (any 32-bit value from the file)
+  plus the segment's offset: iThumbData is uint32_t now; one outside
+  the file fails the thumbnail seek (patch 0006)
+- the DC predictor sums the file's DC steps over the image, and the
+  DC-only fill multiplies it by the quantizer: both in uint32_t now
+  (only the low 15 or 16 bits are used, the same in both)
+- the scalar IDCT dequantizes in 16 bits, as its SIMD versions do, so
+  its sums and constant multiplies stay within int
+
+Valid files decode as before.
+---
+ src/JPEGDEC.h |  2 +-
+ src/jpeg.inl  | 63 +++++++++++++++++++++++++++++++--------------------
+ 2 files changed, 40 insertions(+), 25 deletions(-)
+
+diff --git a/src/JPEGDEC.h b/src/JPEGDEC.h
+index 39c5908..5fe9f5c 100644
+--- a/src/JPEGDEC.h
++++ b/src/JPEGDEC.h
+@@ -200,7 +200,7 @@ typedef struct jpeg_image_tag
+ {
+     int iWidth, iHeight; // image size
+     int iThumbWidth, iThumbHeight; // thumbnail size (if present)
+-    int iThumbData; // offset to image data
++    uint32_t iThumbData; // offset to image data (CrossPoint patch: unsigned, see the add in JPEGParseInfo)
+     int iXOffset, iYOffset; // placement on the display
+     int iCropX, iCropY, iCropCX, iCropCY; // crop area
+     uint8_t ucBpp, ucSubSample, ucHuffTableUsed;
+diff --git a/src/jpeg.inl b/src/jpeg.inl
+index 86eedbe..bee48c5 100644
+--- a/src/jpeg.inl
++++ b/src/jpeg.inl
+@@ -2283,7 +2283,11 @@ static int JPEGDecodeMCU(JPEGIMAGE *pJPEG, int iMCU, int *iDCPredictor)
+     { // get the 'extra' bits
+         if (cCoeff)
+         {
+-            (*iDCPredictor) += cCoeff;
++            // CrossPoint patch: summed in uint32_t, the predictor adds up the
++            // file's DC steps over the whole image and overflowed int. Only its
++            // low 16 bits are used (pMCU[0], and bits 0-14 in DecodeJPEG's
++            // DC-only fill), the same either way.
++            *iDCPredictor = (int)((uint32_t)*iDCPredictor + (uint32_t)cCoeff);
+         }
+         else
+         {
+@@ -2298,7 +2302,7 @@ static int JPEGDecodeMCU(JPEGIMAGE *pJPEG, int iMCU, int *iDCPredictor)
+             ulCode >>= (REGISTER_WIDTH - ucHuff);
+             ulCode -= ulTemp>>(REGISTER_WIDTH-ucHuff);
+             ulBitOff += ucHuff; // add bit length
+-            (*iDCPredictor) += (int)ulCode;
++            *iDCPredictor = (int)((uint32_t)*iDCPredictor + (uint32_t)ulCode); // CrossPoint patch: as above
+         }
+     }
+     if (iMCU >= 0) { // non-skipped block
+@@ -2416,6 +2420,14 @@ mcu_done:
+ //
+ // Inverse DCT
+ //
++// CrossPoint patch: the scalar IDCT dequantizes in 16 bits, as the SIMD ones do
++// (SSE2 _mm_mullo_epi16, NEON, the S3's ee.vmul.s16). The product of two int16
++// fits an int, but the IDCT's sums and constant multiplies of it overflowed
++// int on hostile coefficients and quantizers (undefined); from 16-bit inputs
++// they stay within 2^27. A valid 8-bit image's dequantized coefficient (its
++// DCT value, under 2^11, times JPEGDEC's prescale of at most 8) fits int16:
++// the SIMD paths depend on that already.
++#define DEQUANT(c, q) ((int16_t)((c) * (q)))
+ static void JPEGIDCT(JPEGIMAGE *pJPEG, int iMCUOffset, int iQuantTable)
+ {
+     int iRow;
+@@ -2446,13 +2458,13 @@ int16x8_t mmxZ5, mmxZ10, mmxZ11, mmxZ12, mmxZ13;
+     if (pJPEG->iOptions & JPEG_SCALE_QUARTER) // special case
+     {
+         /* Column 0 */
+-        tmp4 = pMCUSrc[0] * pQuant[0];
+-        tmp5 = pMCUSrc[8] * pQuant[8];
++        tmp4 = DEQUANT(pMCUSrc[0], pQuant[0]);
++        tmp5 = DEQUANT(pMCUSrc[8], pQuant[8]);
+         tmp0 = tmp4 + tmp5;
+         tmp2 = tmp4 - tmp5;
+         /* Column 1 */
+-        tmp4 = pMCUSrc[1] * pQuant[1];
+-        tmp5 = pMCUSrc[9] * pQuant[9];
++        tmp4 = DEQUANT(pMCUSrc[1], pQuant[1]);
++        tmp5 = DEQUANT(pMCUSrc[9], pQuant[9]);
+         tmp1 = tmp4 + tmp5;
+         tmp3 = tmp4 - tmp5;
+         /* Pass 2: process 2 rows, store into output array. */
+@@ -2702,19 +2714,19 @@ int16x8_t mmxZ5, mmxZ10, mmxZ11, mmxZ12, mmxZ13;
+             if ((u16MCUFlags & 0x2000) == 0) // simpler calculations if only half populated
+             {
+                 // even part
+-                tmp10 = pMCUSrc[iCol] * pQuant[iCol];
+-                tmp1 = pMCUSrc[iCol+16] * pQuant[iCol+16]; // get 2nd row
++                tmp10 = DEQUANT(pMCUSrc[iCol], pQuant[iCol]);
++                tmp1 = DEQUANT(pMCUSrc[iCol+16], pQuant[iCol+16]); // get 2nd row
+                 tmp12 = ((tmp1*106)>>8); // used to be 362 - 1 (256)
+                 tmp0 = tmp10 + tmp1;
+                 tmp3 = tmp10 - tmp1;
+                 tmp1 = tmp10 + tmp12;
+                 tmp2 = tmp10 - tmp12;
+                 // odd part
+-                tmp4 = pMCUSrc[iCol+8] * pQuant[iCol+8]; // get 1st row
++                tmp4 = DEQUANT(pMCUSrc[iCol+8], pQuant[iCol+8]); // get 1st row
+                 tmp5 = pMCUSrc[iCol+24];
+                 if (tmp5) // this value is usually 0
+                 {
+-                    tmp5 *= pQuant[iCol+24]; // get 3rd row
++                    tmp5 = DEQUANT(tmp5, pQuant[iCol+24]); // get 3rd row
+                     tmp7 = tmp4 + tmp5;
+                     tmp11 = (((tmp4 - tmp5) * 362) >> 8);  // 362>>8 = 1.414213562
+                     z5 = (((tmp4-tmp5) * 473) >> 8);  // 473>>8 = 1.8477
+@@ -2743,11 +2755,11 @@ int16x8_t mmxZ5, mmxZ10, mmxZ11, mmxZ12, mmxZ13;
+             else // need to do full column calculation
+             {
+                 // even part
+-                tmp0 = pMCUSrc[iCol] * pQuant[iCol];
++                tmp0 = DEQUANT(pMCUSrc[iCol], pQuant[iCol]);
+                 tmp2 = pMCUSrc[iCol+32]; // get 4th row
+                 if (tmp2) // 4th row is most likely 0
+                 {
+-                    tmp2 = tmp2 * pQuant[iCol+32];
++                    tmp2 = DEQUANT(tmp2, pQuant[iCol+32]);
+                     tmp10 = tmp0 + tmp2;
+                     tmp11 = tmp0 - tmp2;
+                 }
+@@ -2755,11 +2767,11 @@ int16x8_t mmxZ5, mmxZ10, mmxZ11, mmxZ12, mmxZ13;
+                 {
+                     tmp10 = tmp11 = tmp0;
+                 }
+-                tmp1 = pMCUSrc[iCol+16] * pQuant[iCol+16]; // get 2nd row
++                tmp1 = DEQUANT(pMCUSrc[iCol+16], pQuant[iCol+16]); // get 2nd row
+                 tmp3 = pMCUSrc[iCol+48]; // get 6th row
+                 if (tmp3) // 6th row is most likely 0
+                 {
+-                    tmp3 = tmp3 * pQuant[iCol+48];
++                    tmp3 = DEQUANT(tmp3, pQuant[iCol+48]);
+                     tmp13 = tmp1 + tmp3;
+                     tmp12 = (((tmp1 - tmp3) * 362) >> 8) - tmp13;  // 362>>8 = 1.414213562
+                 }
+@@ -2773,11 +2785,11 @@ int16x8_t mmxZ5, mmxZ10, mmxZ11, mmxZ12, mmxZ13;
+                 tmp1 = tmp11 + tmp12;
+                 tmp2 = tmp11 - tmp12;
+                 // odd part
+-                tmp5 = pMCUSrc[iCol+24] * pQuant[iCol+24]; // get 3rd row
++                tmp5 = DEQUANT(pMCUSrc[iCol+24], pQuant[iCol+24]); // get 3rd row
+                 tmp6 = pMCUSrc[iCol+40]; // get 5th row
+                 if (tmp6) // very likely that row 5 = 0
+                 {
+-                    tmp6 = tmp6 * pQuant[iCol+40];
++                    tmp6 = DEQUANT(tmp6, pQuant[iCol+40]);
+                     z13 = tmp6 + tmp5;
+                     z10 = tmp6 - tmp5;
+                 }
+@@ -2786,11 +2798,11 @@ int16x8_t mmxZ5, mmxZ10, mmxZ11, mmxZ12, mmxZ13;
+                     z13 = tmp5;
+                     z10 = -tmp5;
+                 }
+-                tmp4 = pMCUSrc[iCol+8] * pQuant[iCol+8]; // get 1st row
++                tmp4 = DEQUANT(pMCUSrc[iCol+8], pQuant[iCol+8]); // get 1st row
+                 tmp7 = pMCUSrc[iCol+56]; // get 7th row
+                 if (tmp7) // very likely that row 7 = 0
+                 {
+-                    tmp7 = tmp7 * pQuant[iCol+56];
++                    tmp7 = DEQUANT(tmp7, pQuant[iCol+56]);
+                     z11 = tmp4 + tmp7;
+                     z12 = tmp4 - tmp7;
+                 }
+@@ -5190,6 +5202,9 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+     mcuCX >>= iScaleShift;
+     mcuCY >>= iScaleShift;
+     
++    // CrossPoint patch: the DC-only fills below multiply the DC predictor (a sum
++    // over the image of the file's DC steps) by these in uint32_t: in int it
++    // overflowed. Only bits 5-14 of the product are used, the same in both.
+     iQuant1 = pJPEG->sQuantTable[pJPEG->JPCI[0].quant_tbl_no*DCTSIZE]; // DC quant values
+     iQuant2 = pJPEG->sQuantTable[pJPEG->JPCI[1].quant_tbl_no*DCTSIZE];
+     iQuant3 = pJPEG->sQuantTable[pJPEG->JPCI[2].quant_tbl_no*DCTSIZE];
+@@ -5290,7 +5305,7 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+             if (pJPEG->u16MCUFlags == 0 || bThumbnail) // no AC components, save some time
+             {
+                 pl = (uint32_t *)&pJPEG->sMCUs[iLum0];
+-                c = ucRangeTable[((iDCPred0 * iQuant1) >> 5) & 0x3ff];
++                c = ucRangeTable[(((uint32_t)iDCPred0 * (uint32_t)iQuant1) >> 5) & 0x3ff];
+                 l = c | ((uint32_t) c << 8) | ((uint32_t) c << 16) | ((uint32_t) c << 24);
+                 // dct stores byte values
+                 for (i = 0; i<iMaxFill; i++) // 8x8 bytes = 16 longs
+@@ -5310,7 +5325,7 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+                 }
+                 if (pJPEG->u16MCUFlags == 0 || bThumbnail) // no AC components, save some time
+                 {
+-                    c = ucRangeTable[((iDCPred0 * iQuant1) >> 5) & 0x3ff];
++                    c = ucRangeTable[(((uint32_t)iDCPred0 * (uint32_t)iQuant1) >> 5) & 0x3ff];
+                     l = c | ((uint32_t) c << 8) | ((uint32_t) c << 16) | ((uint32_t) c << 24);
+                     // dct stores byte values
+                     pl = (uint32_t *)&pJPEG->sMCUs[iLum1];
+@@ -5330,7 +5345,7 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+                     }
+                     if (pJPEG->u16MCUFlags == 0 || bThumbnail) // no AC components, save some time
+                     {
+-                        c = ucRangeTable[((iDCPred0 * iQuant1) >> 5) & 0x3ff];
++                        c = ucRangeTable[(((uint32_t)iDCPred0 * (uint32_t)iQuant1) >> 5) & 0x3ff];
+                         l = c | ((uint32_t) c << 8) | ((uint32_t) c << 16) | ((uint32_t) c << 24);
+                         // dct stores byte values
+                         pl = (uint32_t *)&pJPEG->sMCUs[iLum2];
+@@ -5348,7 +5363,7 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+                     }
+                     if (pJPEG->u16MCUFlags == 0 || bThumbnail) // no AC components, save some time
+                     {
+-                        c = ucRangeTable[((iDCPred0 * iQuant1) >> 5) & 0x3ff];
++                        c = ucRangeTable[(((uint32_t)iDCPred0 * (uint32_t)iQuant1) >> 5) & 0x3ff];
+                         l = c | ((uint32_t) c << 8) | ((uint32_t) c << 16) | ((uint32_t) c << 24);
+                         // dct stores byte values
+                         pl = (uint32_t *)&pJPEG->sMCUs[iLum3];
+@@ -5390,7 +5405,7 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+                     }
+                     if (pJPEG->u16MCUFlags == 0 || bThumbnail) // no AC components, save some time
+                     {
+-                        c = ucRangeTable[((iDCPred1 * iQuant2) >> 5) & 0x3ff];
++                        c = ucRangeTable[(((uint32_t)iDCPred1 * (uint32_t)iQuant2) >> 5) & 0x3ff];
+                         l = c | ((uint32_t) c << 8) | ((uint32_t) c << 16) | ((uint32_t) c << 24);
+                         // dct stores byte values
+                         pl = (uint32_t *)&pJPEG->sMCUs[iCr];
+@@ -5411,7 +5426,7 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+                     }
+                     if (pJPEG->u16MCUFlags == 0 || bThumbnail) // no AC components, save some time
+                     {
+-                        c = ucRangeTable[((iDCPred2 * iQuant3) >> 5) & 0x3ff];
++                        c = ucRangeTable[(((uint32_t)iDCPred2 * (uint32_t)iQuant3) >> 5) & 0x3ff];
+                         l = c | ((uint32_t) c << 8) | ((uint32_t) c << 16) | ((uint32_t) c << 24);
+                         // dct stores byte values
+                         pl = (uint32_t *)&pJPEG->sMCUs[iCb];
+-- 
+2.53.0
+

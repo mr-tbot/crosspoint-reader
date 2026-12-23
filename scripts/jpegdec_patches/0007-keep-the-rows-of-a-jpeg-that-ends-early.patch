@@ -1,0 +1,102 @@
+From 44d883b89ac77b30b989e119ab30d581c4e057b0 Mon Sep 17 00:00:00 2001
+From: TBOT <mr_tbot@mr-tbot.com>
+Date: Wed, 23 Dec 2026 00:18:01 -0800
+Subject: [PATCH] fix: keep the rows of a JPEG that ends early
+
+Patch 0005 stopped the decode when the bit reader ran dry, but only at
+the refill point, and failed the whole image: a truncated JPEG no
+longer drew at all, where its upper part used to render (with rows
+below decoded from stale bytes or memory past the buffer). And until
+the reader reached the refill point, the MCUs after the data still came
+from stale bytes in ucFileBuf.
+
+- DecodeJPEG checks after every MCU that the bits used do not pass the
+  filtered data; the MCU that does is not drawn and the decode stops
+- at the end of the file the rest of ucFileBuf is zeroed, so that last
+  MCU and the reader's look-ahead read zeros, not stale bytes
+- an image that ends early keeps what was drawn: decode() succeeds if
+  at least one whole MCU row was drawn (getLastError() then returns
+  JPEG_DECODE_ERROR, so a caller can tell), and fails if none was
+---
+ src/jpeg.inl | 32 ++++++++++++++++++++++++++++++--
+ 1 file changed, 30 insertions(+), 2 deletions(-)
+
+diff --git a/src/jpeg.inl b/src/jpeg.inl
+index 62f2570..86eedbe 100644
+--- a/src/jpeg.inl
++++ b/src/jpeg.inl
+@@ -1589,14 +1589,21 @@ static void JPEGGetMoreData(JPEGIMAGE *pPage)
+         pPage->iVLCOff = 0;
+         pPage->bb.pBuf = pPage->ucFileBuf; // reset VLC source pointer too
+     }
++    int i = -1;
+     if (pPage->JPEGFile.iPos < pPage->JPEGFile.iSize && pPage->iVLCSize < JPEG_FILE_BUF_SIZE-64)
+     {
+-        int i;
+         // Try to read enough to fill the buffer
+         i = (*pPage->pfnRead)(&pPage->JPEGFile, &pPage->ucFileBuf[pPage->iVLCSize], JPEG_FILE_BUF_SIZE - pPage->iVLCSize); // max length we can read
+         // Filter out the markers
+-        pPage->iVLCSize += JPEGFilter(&pPage->ucFileBuf[pPage->iVLCSize], &pPage->ucFileBuf[pPage->iVLCSize], i, &pPage->ucFF);
++        if (i > 0) // CrossPoint patch: nothing to filter after a failed read
++            pPage->iVLCSize += JPEGFilter(&pPage->ucFileBuf[pPage->iVLCSize], &pPage->ucFileBuf[pPage->iVLCSize], i, &pPage->ucFF);
+     }
++    // CrossPoint patch: at the end of the data, zero the rest of the buffer. The
++    // bit reader looks a few bytes ahead, and the MCU in which a truncated
++    // stream ends reads on past iVLCSize: zeros, not stale bytes from earlier
++    // reads. DecodeJPEG discards that MCU (see the check there).
++    if (i == 0 || pPage->JPEGFile.iPos >= pPage->JPEGFile.iSize)
++        memset(&pPage->ucFileBuf[pPage->iVLCSize], 0, JPEG_FILE_BUF_SIZE - pPage->iVLCSize);
+ } /* JPEGGetMoreData() */
+ 
+ //
+@@ -5093,6 +5100,7 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+     unsigned char cDCTable0, cACTable0, cDCTable1, cACTable1, cDCTable2, cACTable2;
+     JPEGDRAW jd;
+     int iMaxFill = 16, iScaleShift = 0;
++    int iRowsDrawn = 0, bDry = 0; // CrossPoint patch: see the end of the data below
+ 
+     // Requested the Exif thumbnail
+     if (pJPEG->ucMode == 0xc2) { // progressive mode - we only decode the first scan (DC values)
+@@ -5243,6 +5251,8 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+     for (y = 0; y < cy && bContinue && iErr == 0; y++)
+     {
+         bSkipRow = (y*mcuCY < pJPEG->iCropY);
++        if (y > 0 && (y-1)*mcuCY >= pJPEG->iCropY) // CrossPoint patch: row y-1 was drawn whole
++            iRowsDrawn++;
+         jd.x = pJPEG->iXOffset;
+         xoff = 0; // start of new LCD output group
+         if (pJPEG->pFramebuffer) { // user-supplied buffer is full width
+@@ -5414,6 +5424,19 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+                     }
+                 }
+             } // if color components present
++            // CrossPoint patch: stop at the end of the data. Once the bits used
++            // pass the filtered data (a truncated or hostile stream), this MCU
++            // was decoded in part from the zeros past it, and further MCUs came
++            // from stale bytes and then from past ucFileBuf and the decoder
++            // object (JPEGGetMoreData neither moves nor refills the buffer then;
++            // the check after it, from patch 0005, caught that only there). The
++            // MCU is not drawn; the rows drawn so far stay.
++            if ((pJPEG->iVLCOff << 3) + (int)pJPEG->bb.ulBitOff > (pJPEG->iVLCSize << 3))
++            {
++                bDry = 1;
++                iErr = -1;
++                break;
++            }
+             if (!iSkipMask) { // this MCU is not skipped
+                 if (pJPEG->ucPixelType >= EIGHT_BIT_GRAYSCALE) {
+                     JPEGPutMCU8BitGray(pJPEG, xoff, iPitch); // grayscale or color is being drawn as grayscale
+@@ -5503,5 +5526,10 @@ static int DecodeJPEG(JPEGIMAGE *pJPEG)
+     } // for y
+     if (iErr != 0)
+         pJPEG->iError = JPEG_DECODE_ERROR;
++    // CrossPoint patch: an image that ends early after at least one whole MCU
++    // row was drawn decodes: success, with getLastError() JPEG_DECODE_ERROR, and
++    // nothing drawn below the last whole row (parts of the row after it may be).
++    if (bDry && iRowsDrawn > 0)
++        return 1;
+     return (iErr == 0);
+ } /* DecodeJPEG() */
+-- 
+2.53.0
+

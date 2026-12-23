@@ -90,6 +90,7 @@ struct BmpConvertCtx {
   uint8_t* smoothOutRow;
 
   uint8_t blocksSinceYield;
+  int srcRowsDone;  // source rows written out, for an image that ends early
   bool error;
 };
 
@@ -231,6 +232,7 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
       ctx->error = true;
       return 0;
     }
+    ctx->srcRowsDone = y + 1;
   }
 
   return ctx->error ? 0 : 1;
@@ -362,6 +364,21 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   jpeg->setUserPointer(&ctx);
 
   rc = jpeg->decode(0, 0, 0);
+
+  // JPEGDEC decoded an image that ends early: it drew the whole MCU rows and
+  // stopped. The rest of the BMP is white (the rows would otherwise be missing
+  // from the stream its header promises them in).
+  if (rc == 1 && !ctx.error && jpeg->getLastError() != JPEG_SUCCESS) {
+    LOG_ERR("JPG", "JPEG ends early at row %d of %d, the rest is white", ctx.srcRowsDone, ctx.srcHeight);
+    memset(ctx.mcuBuf.get(), 0xff, ctx.srcWidth);
+    for (int y = ctx.srcRowsDone; y < ctx.srcHeight && !ctx.error; y++) {
+      if (ctx.smoothUpscale) {
+        processSmoothSourceRow(&ctx, ctx.mcuBuf.get(), y);
+      } else if (!ctx.scaler.writeRow(ctx.mcuBuf.get(), y)) {
+        ctx.error = true;
+      }
+    }
+  }
 
   if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
     finishSmoothUpscale(&ctx);

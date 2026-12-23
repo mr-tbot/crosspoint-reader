@@ -1,0 +1,108 @@
+From 2a97c5324034e9f4b15f2aa62aaed82be490c8cf Mon Sep 17 00:00:00 2001
+From: TBOT <mr_tbot@mr-tbot.com>
+Date: Wed, 23 Dec 2026 00:17:48 -0800
+Subject: [PATCH] fix: end JPEGDEC's header walk on any input
+
+open() looped (practically) forever on a file whose unparsed segment
+(APPn and the like) skips 2048 bytes or more, to past the end of the
+file: the seek failed, the read returned nothing, and the walk went on
+over the stale buffer, the file position growing by the same length
+each time until it overflowed int. A file of repeated segments never
+ended. Both readers reach it: a valid SOF0 before the segment passes
+their frame-header check. On the device the reader froze on the page.
+
+- a seek past the end of the file, a failed seek, or a read that
+  leaves fewer than 4 bytes at the walk's offset fails open(); each
+  pass then moves the file position forward by 2 bytes or more and
+  keeps it short of the file size, so the walk ends within size / 2
+  passes; the thumbnail seek is checked the same way
+- the EXIF header fields are read only inside their segment (they were
+  read before any check, stale bytes in ucFileBuf)
+---
+ src/jpeg.inl | 47 +++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 43 insertions(+), 4 deletions(-)
+
+diff --git a/src/jpeg.inl b/src/jpeg.inl
+index 188b2f4..62f2570 100644
+--- a/src/jpeg.inl
++++ b/src/jpeg.inl
+@@ -1626,7 +1626,14 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+     if (bExtractThumb) // seek to the start of the thumbnail image
+     {
+         iFilePos = pPage->iThumbData;
+-        (*pPage->pfnSeek)(&pPage->JPEGFile, iFilePos);
++        // CrossPoint patch: the offset comes from the file; one outside it, or a
++        // failed seek, fails here instead of parsing whatever the read returns.
++        if (iFilePos < 0 || iFilePos > pPage->JPEGFile.iSize ||
++            (*pPage->pfnSeek)(&pPage->JPEGFile, iFilePos) < 0)
++        {
++            pPage->iError = JPEG_INVALID_FILE;
++            return 0;
++        }
+     }
+     iBytesRead = (*pPage->pfnRead)(&pPage->JPEGFile, s, JPEG_FILE_BUF_SIZE);
+     if (iBytesRead < 256) // a JPEG file this tiny? probably bad
+@@ -1649,9 +1656,24 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+             // Do we need to seek first?
+             if (iOffset >= JPEG_FILE_BUF_SIZE)
+             {
++                // CrossPoint patch: a segment length that skips past the end of the
++                // file fails open(). The seek failed, the read returned nothing, and
++                // the walk went on over the stale buffer, the position growing by
++                // the same length each time until the int overflowed; a file of
++                // repeated segments never ended. Compared as a difference, as
++                // iFilePos <= iSize, so the sum cannot overflow.
++                if (iOffset - iBytesRead > pPage->JPEGFile.iSize - iFilePos)
++                {
++                    pPage->iError = JPEG_DECODE_ERROR;
++                    return 0;
++                }
+                 iFilePos += (iOffset - iBytesRead);
+                 iOffset = 0;
+-                (*pPage->pfnSeek)(&pPage->JPEGFile, iFilePos);
++                if ((*pPage->pfnSeek)(&pPage->JPEGFile, iFilePos) < 0)
++                {
++                    pPage->iError = JPEG_DECODE_ERROR;
++                    return 0;
++                }
+                 iBytesRead = 0; // throw away any old data
+             }
+             if (iOffset > iBytesRead) { // something went wrong
+@@ -1666,8 +1688,21 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+                 iOffset = 0;
+             }
+             i = (*pPage->pfnRead)(&pPage->JPEGFile, &pPage->ucFileBuf[iBytesRead], JPEG_FILE_BUF_SIZE-iBytesRead);
+-            iFilePos += i;
+-            iBytesRead += i;
++            if (i > 0) // CrossPoint patch: a failed read adds nothing
++            {
++                iFilePos += i;
++                iBytesRead += i;
++            }
++        }
++        // CrossPoint patch: the marker and its length must be in the bytes read; at
++        // the end of the data (a read that returned nothing new) open() fails. With
++        // this, each pass moves the file position iFilePos - iBytesRead + iOffset
++        // forward by 2 bytes or more and keeps it 4 short of iSize, so the walk ends
++        // within iSize / 2 passes whatever the file holds.
++        if (iOffset + 4 > iBytesRead)
++        {
++            pPage->iError = JPEG_DECODE_ERROR;
++            return 0;
+         }
+         usMarker = MOTOSHORT(&s[iOffset]);
+         iOffset += 2;
+@@ -1696,6 +1731,10 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb)
+                 return 0; // currently unsupported modes
+                 
+             case 0xffe1: // App1 (EXIF?)
++                // CrossPoint patch: the EXIF header fields read below, s[iOffset+2]
++                // to s[iOffset+17], must be in this segment's bytes in ucFileBuf.
++                if (usLen < 18 || iOffset + 18 > iBytesRead)
++                    break;
+                 if (s[iOffset+2] == 'E' && s[iOffset+3] == 'x' && (s[iOffset+8] == 'M' || s[iOffset+8] == 'I')) // the EXIF data we want
+                 {
+                     int bMotorola, IFD, iTagCount;
+-- 
+2.53.0
+

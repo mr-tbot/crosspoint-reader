@@ -59,6 +59,11 @@ struct JpegContext {
 
   uint32_t lastYieldMs{0};  // throttle state for yieldDuringDecode()
 
+  // The last block drawn, in JPEGDEC's decode grid: where drawRestWhite() starts.
+  int drawnY{0};
+  int drawnH{0};
+  int drawnXEnd{0};
+
 #if CROSSPOINT_ACCELERATED_IMAGES
   portraitImage::LevelRows levelRows;
 #endif
@@ -236,6 +241,9 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
   const int blockH = pDraw->iHeight;
 
   if (stride <= 0 || blockH <= 0 || validW <= 0) return 1;
+  ctx->drawnY = pDraw->y;
+  ctx->drawnH = blockH;
+  ctx->drawnXEnd = pDraw->x + validW;
 
   const bool useDithering = ctx->config->useDithering;
   bool caching = ctx->caching;
@@ -511,6 +519,32 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
   return 1;
 }
 
+// JPEGDEC decoded an image that ends early: it drew the whole MCU rows (and maybe
+// part of the next) and stopped. Draw the rest white through the same callback, in
+// raster order, so the screen and the pixel cache agree: the page under the image
+// is white, and cache rows never drawn would read back as black.
+void drawRestWhite(JpegContext& ctx, int width, int height) {
+  uint8_t white[16 * 16];
+  memset(white, 0xff, sizeof(white));
+  JPEGDRAW d = {};
+  d.pPixels = reinterpret_cast<uint16_t*>(white);
+  d.pUser = &ctx;
+  d.iWidth = 16;
+  int x = ctx.drawnXEnd, y = ctx.drawnY, h = ctx.drawnH;  // the rest of the last row drawn first
+  while (y < height) {
+    for (; x < width; x += 16) {
+      d.x = x;
+      d.y = y;
+      d.iWidthUsed = std::min(16, width - x);
+      d.iHeight = std::min(h, height - y);
+      jpegDrawCallback(&d);
+    }
+    y += h;
+    h = 16;
+    x = 0;
+  }
+}
+
 }  // namespace
 
 bool JpegToFramebufferConverter::getDimensionsStatic(const std::string& imagePath, ImageDimensions& out) {
@@ -636,6 +670,8 @@ bool JpegToFramebufferConverter::decodeToFramebuffer(const std::string& imagePat
 
   ctx.scaledSrcWidth = (srcWidth + jpegScaleDenom - 1) / jpegScaleDenom;
   ctx.scaledSrcHeight = (srcHeight + jpegScaleDenom - 1) / jpegScaleDenom;
+  const int decodedWidth = ctx.scaledSrcWidth;
+  const int decodedHeight = ctx.scaledSrcHeight;
   ctx.cropLeft = static_cast<int>(ctx.scaledSrcWidth * cropX / 2);
   ctx.cropTop = static_cast<int>(ctx.scaledSrcHeight * cropY / 2);
   ctx.scaledSrcWidth -= 2 * ctx.cropLeft;
@@ -684,6 +720,10 @@ bool JpegToFramebufferConverter::decodeToFramebuffer(const std::string& imagePat
   }
 
   LOG_DBG("JPG", "JPEG decoding complete - render time: %lu ms", decodeTime);
+  if (jpeg->getLastError() != JPEG_SUCCESS) {
+    LOG_ERR("JPG", "JPEG ends early, the rest drawn white: %s", imagePath.c_str());
+    drawRestWhite(ctx, decodedWidth, decodedHeight);
+  }
 
   // Finalize the streamed cache file. Note: a flush failure mid-decode clears
   // ctx.caching (the partial file is dropped), so re-read the flag here.

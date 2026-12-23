@@ -96,9 +96,10 @@ gtest_discover_tests(ImageCacheReplayTest)
 # JPEGDEC on hostile input, through the readers' file callbacks, under ASan and UBSan.
 # Its own JPEGDEC object: image_decoders_host is not sanitized. JPEGDEC reads unaligned
 # words on purpose (ALLOWS_UNALIGNED, as on the ESP32), so alignment is not checked.
+# NO_SIMD: the scalar IDCT and filter the device runs, not the host's SSE2 ones.
 add_executable(JpegdecBoundsTest JpegdecBoundsTest.cpp ${jpeg_src}/JPEGDEC.cpp)
 target_include_directories(JpegdecBoundsTest SYSTEM PRIVATE ${jpeg_src})
-target_compile_definitions(JpegdecBoundsTest PRIVATE __LINUX__)
+target_compile_definitions(JpegdecBoundsTest PRIVATE __LINUX__ NO_SIMD)
 set(jpegdec_sanitizers -fsanitize=address,undefined -fno-sanitize-recover=all -fno-sanitize=alignment)
 target_compile_options(JpegdecBoundsTest PRIVATE ${jpegdec_sanitizers})
 target_link_options(JpegdecBoundsTest PRIVATE ${jpegdec_sanitizers})
