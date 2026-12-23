@@ -109,6 +109,10 @@ inline freeink::ui::BitmapRef listIconFor(const UIIcon icon, const int size = 24
         return freeink::ui::bitmapFromIcon(icon_bookmark_32);
       case UIIcon::Blocks:
         return freeink::ui::bitmapFromIcon(icon_blocks_32);
+#if CROSSPOINT_AUDIO_PLAYER
+      case UIIcon::Music:
+        return freeink::ui::bitmapFromIcon(icon_music_32);
+#endif
       default:
         return {};
     }
@@ -138,6 +142,10 @@ inline freeink::ui::BitmapRef listIconFor(const UIIcon icon, const int size = 24
       return freeink::ui::bitmapFromIcon(icon_bookmark_24);
     case UIIcon::Blocks:
       return freeink::ui::bitmapFromIcon(icon_blocks_24);
+#if CROSSPOINT_AUDIO_PLAYER
+    case UIIcon::Music:
+      return freeink::ui::bitmapFromIcon(icon_music_24);
+#endif
     default:
       return {};
   }

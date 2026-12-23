@@ -220,7 +220,10 @@ enum UIIcon {
   Hotspot,
   Bookmark,
   Usb,
-  Blocks
+  Blocks,
+#if CROSSPOINT_AUDIO_PLAYER
+  Music,
+#endif
 };
 
 // Default theme implementation (Classic Theme)

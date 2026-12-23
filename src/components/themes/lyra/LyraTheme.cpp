@@ -21,6 +21,9 @@
 #include "components/icons/folder.h"
 #include "components/icons/hotspot.h"
 #include "components/icons/library.h"
+#if CROSSPOINT_AUDIO_PLAYER
+#include "components/icons/music.h"
+#endif
 #include "components/icons/recent.h"
 #include "components/icons/settings2.h"
 #include "components/icons/transfer.h"
@@ -59,6 +62,10 @@ const uint8_t* iconForName(UIIcon icon) {
       return BookmarkIcon;
     case UIIcon::Blocks:
       return BlocksIcon;
+#if CROSSPOINT_AUDIO_PLAYER
+    case UIIcon::Music:
+      return MusicIcon;
+#endif
     default:
       return nullptr;
   }

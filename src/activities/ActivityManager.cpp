@@ -19,12 +19,18 @@
 #include "SdCardFontSystem.h"
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
+#if CROSSPOINT_AUDIO_PLAYER
+#include "audio/AudioPlayerActivity.h"
+#endif
 #include "browser/OpdsBookBrowserActivity.h"
 #include "components/HeaderBackTapTarget.h"
 #include "components/UiAppHelpers.h"
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
 #include "home/HomeActivity.h"
+#if FREEINK_DEVICE_MURPHY
+#include "home/RecentBooksActivity.h"
+#endif
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
@@ -341,6 +347,24 @@ void ActivityManager::goToLibrary() {
   replaceActivity(std::move(activity));
 }
 
+#if FREEINK_DEVICE_MURPHY
+void ActivityManager::goToRecentBooks() {
+  auto activity = makeUniqueNoThrow<RecentBooksActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: recent books activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
+#endif
+
+#if CROSSPOINT_AUDIO_PLAYER
+void ActivityManager::goToAudioBrowser(std::string path) {
+  replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path),
+                                                        FileBrowserActivity::Mode::Audio));
+}
+#endif
+
 void ActivityManager::goToBrowser() {
   const auto& servers = OPDS_STORE.getServers();
   // Skip the server picker when there's only one server configured
@@ -360,6 +384,18 @@ void ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
     goToFileBrowser("/");
     return;
   }
+
+#if CROSSPOINT_AUDIO_PLAYER
+  if (FsHelpers::hasAudioExtension(path)) {
+    auto activity = makeUniqueNoThrow<AudioPlayerActivity>(renderer, mappedInput, std::move(path));
+    if (!activity) {
+      LOG_ERR("ACT", "OOM: audio player activity");
+      return;
+    }
+    replaceActivity(std::move(activity));
+    return;
+  }
+#endif
 
   if (FsHelpers::hasImageExtension(path)) {
     auto activity = makeUniqueNoThrow<BmpViewerActivity>(renderer, mappedInput, std::move(path));
@@ -396,6 +432,10 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::FILE_BROWSER;
     } else if (activityName == "Library") {
       initialMenuItem = HomeMenuItem::LIBRARY;
+#if FREEINK_DEVICE_MURPHY
+    } else if (activityName == "RecentBooks") {
+      initialMenuItem = HomeMenuItem::RECENTS;
+#endif
     } else if (activityName == "PluginCatalog") {
       initialMenuItem = HomeMenuItem::PLUGINS;
     } else if (activityName == "OpdsBookBrowser") {

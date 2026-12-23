@@ -162,6 +162,9 @@ UIIcon UITheme::getFileIcon(const std::string& filename) {
   if (FsHelpers::hasImageExtension(filename)) {
     return Image;
   }
+#if CROSSPOINT_AUDIO_PLAYER
+  if (FsHelpers::hasAudioExtension(filename)) return Music;
+#endif
   return File;
 }
 

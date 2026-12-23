@@ -30,14 +30,7 @@
 #include "util/BookProgress.h"
 
 int HomeActivity::getMenuItemCount() const {
-  int count = 4;  // File Browser, Library, File transfer, Settings
-  if (!recentBooks.empty()) {
-    count += recentBooks.size();
-  }
-  if (slotItem() != HomeMenuItem::NONE) {
-    count++;
-  }
-  return count;
+  return home_menu::rowCount(slotItem(), murphyRows()) + static_cast<int>(recentBooks.size());
 }
 
 void HomeActivity::loadRecentBooks(int maxBooks) {
@@ -305,7 +298,7 @@ void HomeActivity::onEnter() {
   }
 
   const auto base = static_cast<int>(recentBooks.size());
-  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, slotItem());
+  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem);
 
   // Trigger first update
   requestUpdate();
@@ -367,7 +360,7 @@ void HomeActivity::loop() {
       return;
     }
     const int menuIndex = selectorIndex - static_cast<int>(recentBooks.size());
-    switch (indexToMenuItem(menuIndex, slotItem())) {
+    switch (indexToMenuItem(menuIndex)) {
       case HomeMenuItem::FILE_BROWSER:
         onFileBrowserOpen();
         break;
@@ -386,6 +379,16 @@ void HomeActivity::loop() {
       case HomeMenuItem::SETTINGS_MENU:
         onSettingsOpen();
         break;
+#if FREEINK_DEVICE_MURPHY
+      case HomeMenuItem::RECENTS:
+        onRecentsOpen();
+        break;
+#endif
+#if CROSSPOINT_AUDIO_PLAYER
+      case HomeMenuItem::AUDIO:
+        onAudioOpen();
+        break;
+#endif
       default:
         break;
     }
@@ -606,8 +609,23 @@ void HomeActivity::render(RenderLock&&) {
 
   if (slotItem() != HomeMenuItem::NONE) {
     menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
+#if FREEINK_DEVICE_MURPHY
+    // The earlier Murphy firmware's OPDS icon.
+    menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Library);
+#else
     menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Book);
+#endif
   }
+#if FREEINK_DEVICE_MURPHY
+  // The earlier Murphy firmware's rows: Recent Books where Library is, Audio before File Transfer.
+  // The board check lets scripts/gen_i18n.py drop STR_AUDIO on other boards.
+  menuItems[1] = tr(STR_MENU_RECENT_BOOKS);
+  menuIcons[1] = Recent;
+#if CROSSPOINT_AUDIO_PLAYER
+  menuItems.insert(menuItems.end() - 2, tr(STR_AUDIO));
+  menuIcons.insert(menuIcons.end() - 2, Music);
+#endif
+#endif
 
   if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
     // Insert Continue Reading at the top if enabled in theme
@@ -652,3 +670,21 @@ void HomeActivity::onFileTransferOpen() { activityManager.goToFileTransfer(); }
 void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
 
 void HomeActivity::onPluginsOpen() { activityManager.goToPlugins(); }
+
+#if FREEINK_DEVICE_MURPHY
+void HomeActivity::onRecentsOpen() { activityManager.goToRecentBooks(); }
+#endif
+
+#if CROSSPOINT_AUDIO_PLAYER
+void HomeActivity::onAudioOpen() {
+  // Start in a dedicated audio folder when the card has one.
+  const char* start = "/";
+  for (const char* folder : {"/Audio", "/Audiobooks", "/Music"}) {
+    if (Storage.exists(folder)) {
+      start = folder;
+      break;
+    }
+  }
+  activityManager.goToAudioBrowser(start);
+}
+#endif

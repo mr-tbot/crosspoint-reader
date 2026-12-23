@@ -10,7 +10,14 @@
 class FileBrowserActivity final : public UiListActivity {
  public:
   // Books = standard reader browser; PickFirmware = filter to .bin only and return path via ActivityResult.
-  enum class Mode { Books, PickFirmware };
+  // Audio = folders and audio files only; a file opens the audio player (CROSSPOINT_AUDIO_PLAYER builds).
+  enum class Mode {
+    Books,
+    PickFirmware,
+#if CROSSPOINT_AUDIO_PLAYER
+    Audio,
+#endif
+  };
 
  private:
   // File actions

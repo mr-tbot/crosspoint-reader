@@ -694,3 +694,10 @@ STR_TAPS_AND_GESTURES: "Taps and gestures"
 STR_PAGE_TURN_LONG_PRESS: "Page turn long press"
 
 STR_POWER_DOUBLE_CLICK: "Double click"
+
+STR_AUDIO: "Audio"
+STR_VOLUME: "Volume"
+STR_TRACK: "Track"
+STR_PLAY: "Play"
+STR_PAUSE: "Pause"
+STR_AUDIO_OPEN_FAILED: "Cannot play this file"

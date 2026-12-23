@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "GfxRenderer.h"
+#include "HomeMenuItem.h"
 #include "MappedInputManager.h"
 #include "settings/SettingsSection.h"
 #include "util/EdgeLightSlide.h"
@@ -18,8 +19,6 @@
 
 class Activity;    // forward declaration
 class RenderLock;  // forward declaration
-
-enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU };
 
 /**
  * ActivityManager
@@ -95,6 +94,13 @@ class ActivityManager {
   void goToSettings(SettingsSection openSection = SettingsSection::End);
   void goToFileBrowser(std::string path = {});
   void goToLibrary();
+#if FREEINK_DEVICE_MURPHY
+  void goToRecentBooks();
+#endif
+#if CROSSPOINT_AUDIO_PLAYER
+  // Browse Files limited to folders and audio files; a file opens the player.
+  void goToAudioBrowser(std::string path);
+#endif
   void goToBrowser();
   void goToPlugins();
   void goToReader(std::string path, bool allowFastInitialRefresh = false);

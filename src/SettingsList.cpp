@@ -229,6 +229,14 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            "removeReadBooksFromRecents", StrId::STR_CAT_SYSTEM));
   emit(SettingInfo::Toggle(StrId::STR_MOVE_FINISHED_TO_READ, &CrossPointSettings::moveFinishedToReadFolder,
                            "moveFinishedToReadFolder", StrId::STR_CAT_SYSTEM));
+// The board check lets scripts/gen_i18n.py drop the string on other boards.
+#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_AUDIO_PLAYER
+  // The player sets it too, live, and saves it when it closes.
+  emit(SettingInfo::Value(StrId::STR_VOLUME, &CrossPointSettings::audioVolume, {0, 100, 10}, "audioVolume",
+                          StrId::STR_CAT_SYSTEM));
+#endif
+#endif
 // The board check lets scripts/gen_i18n.py drop these strings on other boards.
 #if FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_TDECK_PRO_V10
 #if TBOT_FW_OTA

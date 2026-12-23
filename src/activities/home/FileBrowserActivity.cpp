@@ -132,6 +132,10 @@ void FileBrowserActivity::loadFiles() {
         if (FsHelpers::checkFileExtension(filename, ".bin")) {
           files.emplace_back(filename);
         }
+#if CROSSPOINT_AUDIO_PLAYER
+      } else if (mode == Mode::Audio) {
+        if (FsHelpers::hasAudioExtension(filename)) files.emplace_back(filename);
+#endif
       } else if (FsHelpers::hasReflowableBookExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
                  FsHelpers::hasImageExtension(filename)) {
         files.emplace_back(filename);
