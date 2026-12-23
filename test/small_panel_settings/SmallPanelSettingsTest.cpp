@@ -76,6 +76,19 @@ TEST(SmallPanelSettings, MurphyFileKeepsTightLinePitch) {
   EXPECT_EQ(linePitch(7, LINE_SPACING_MULTIPLIERS[legacy + 1]), 16);
 }
 
+TEST(SmallPanelSettings, MurphyFileKeepsTheLightOn) {
+  const JsonDocument doc = loadMurphyFile();
+  ASSERT_TRUE(doc["frontlightOn"].isNull());
+  const uint8_t brightness = doc["frontlightBrightness"] | 0;
+  ASSERT_EQ(brightness, 20);
+  // fromJson(): the light comes on at boot at the saved 20 %, as it did before.
+  EXPECT_EQ(murphy_legacy::frontlightOn(false, !doc["murphyReaderDefaultsV2"].isNull(), brightness), 1);
+  // Brightness 0 was off; files that have the key, or come from elsewhere, keep their value.
+  EXPECT_EQ(murphy_legacy::frontlightOn(false, true, 0), 0);
+  EXPECT_EQ(murphy_legacy::frontlightOn(true, true, 20), -1);
+  EXPECT_EQ(murphy_legacy::frontlightOn(false, false, 20), -1);
+}
+
 TEST(SmallPanelSettings, MurphyLegacySpacingTable) {
   EXPECT_EQ(murphy_legacy::lineSpacingIndex(1, false), 3);
   EXPECT_EQ(murphy_legacy::lineSpacingIndex(2, false), 3);

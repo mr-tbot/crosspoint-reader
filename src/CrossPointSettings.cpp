@@ -262,6 +262,14 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
 #endif
     needsResave = true;
   }
+#if FREEINK_DEVICE_MURPHY
+  const int murphyLight = murphy_legacy::frontlightOn(!doc["frontlightOn"].isNull(),
+                                                      !doc["murphyReaderDefaultsV2"].isNull(), frontlightBrightness);
+  if (murphyLight >= 0) {
+    frontlightOn = static_cast<uint8_t>(murphyLight);
+    needsResave = true;
+  }
+#endif
   // Front button remap — managed by RemapFrontButtons sub-activity, not in SettingsList.
   frontButtonBack = clamp(doc["frontButtonBack"] | (uint8_t)FRONT_HW_BACK, FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_BACK);
   frontButtonConfirm =

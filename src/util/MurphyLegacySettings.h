@@ -19,4 +19,12 @@ constexpr int lineSpacingIndex(const uint8_t legacy, const bool serif) {
   return legacy <= 2 ? (serif ? SERIF[legacy] : SANS[legacy]) : -1;
 }
 
+// The firmware had no light on/off setting: the light came on at boot at the saved
+// "frontlightBrightness", and 0 was off. Today "frontlightOn" decides, and a file
+// without it would leave the light off. Returns the value for a file without
+// "frontlightOn" (-1 for files that have it, or are not from that firmware).
+constexpr int frontlightOn(const bool hasOnKey, const bool murphyFile, const uint8_t brightness) {
+  return hasOnKey || !murphyFile ? -1 : (brightness > 0 ? 1 : 0);
+}
+
 }  // namespace murphy_legacy
