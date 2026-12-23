@@ -2,12 +2,15 @@
 
 ESP32-S3 (16 MB flash, 8 MB quad PSRAM), 3.1" GDEQ031T10 black-and-white panel
 (UC8253, 240x320, mounted portrait, no reset line on V1.0), CST328 touch,
-TCA8418 keyboard, BQ27220 gauge with a BQ25896 charger, SPI microSD on the
-panel's bus. The audio variant has a PCM5102A and no modem.
+TCA8418 keyboard with a key light, BQ27220 gauge with a BQ25896 charger, SPI
+microSD on the panel's bus. The audio variant has a PCM5102A and no modem. V1.0
+has no front light.
 
 **Status: built and checked on the host and in the simulator only. Nothing on
 this page has run on a T-Deck Pro with this firmware.** The bench checklist below
-is the order to prove it.
+is the order to prove it. The panel's refresh sequence and the card's bring-up
+order come from measurements on the owner's V1.0 with another firmware (see
+below), not from this firmware.
 
 ## Hardware revisions
 
@@ -15,9 +18,11 @@ LilyGo moved pins between V1.0, V1.1 and the Max. Each revision is its own SDK
 profile and its own env; **only V1.0 is built** (`FREEINK_DEVICE_TDECK_PRO_V10`,
 board tag `tdeckpro_v10`). At boot the firmware checks the revision with I2C
 ACKs only: 0x20 (XL9555) means Max, 0x5A (DRV2605) means V1.1, neither means
-V1.0. On another revision it drives no revision-specific pin, keeps touch and
-the keyboard off, and shows "This build is for T-Deck Pro V1.0; this unit looks
-like V1.1" (or Max) on the whole screen. BOOT still sleeps the board.
+V1.0. On another revision it drives no revision-specific pin and does not touch
+the radio's CS and reset lines (whether the radio is powered is unknown there),
+keeps touch and the keyboard off, and shows "This build is for T-Deck Pro V1.0;
+this unit looks like V1.1" (or Max) on the whole screen. BOOT still sleeps the
+board.
 
 ## Build and install
 
@@ -29,39 +34,79 @@ pio run -e tdeckpro_v10-launcher           # app-only image for bmorcelli's Laun
 
 `tdeckpro_v10` uses CrossPoint's `partitions.csv` (two 0x640000 app slots) and
 flashes like any S3 board. Under Launcher, install the `firmware.bin` of
-`tdeckpro_v10-launcher` from Launcher's menu: Launcher owns the partition table,
-so that build has no self-update and uses only a `cpcache` data partition for
-the font cache (`CROSSPOINT_HOSTED_APP`). Board JSON `esp32-s3-devkitc1-n16r2`
-(quad PSRAM, `BOARD_HAS_PSRAM`) with `dio_qspi`, which matches [base]'s DIO flash
-mode; the PSRAM size is detected at boot.
+`tdeckpro_v10-launcher` from Launcher's menu as a further app: Launcher owns the
+partition table, so that build has no self-update and uses only a `cpcache` data
+partition for the font cache (`CROSSPOINT_HOSTED_APP`). On the card it keeps its
+state in `.crosspoint`; other folders it makes only on request (`screenshots`,
+the read-books folder when that setting is on, an OPDS download folder you name).
+It does not write to other apps' files (Launcher's `config.conf`, `ripple`,
+downloads); the file browser shows them, and deletes only what you delete. Board JSON
+`esp32-s3-devkitc1-n16r2` (quad PSRAM, `BOARD_HAS_PSRAM`) with `qio_qspi`, the
+memory type that found the 8 MB on the owner's V1.0; the flash header keeps
+[base]'s DIO mode.
 
 ## What is in place
 
 - SDK (`tbot/small-panel-boards`): profile `LILYGO_TDECK_PRO_V10`,
-  `Uc8253Gdeq031Driver` (OTP waveforms, 2 MHz, power-off-only sleep on V1.0,
-  temperature-compensated Full and Half refreshes), CST328 touch, and the
+  `Uc8253Gdeq031Driver`, CST328 touch, the BQ25896 charge profile, and the
   `BoardTDeckPro` library (revision check, chip-select parking, rails, TCA8418
-  keyboard, pre-sleep hook).
-- **Boot order** (`HalGPIO::begin()`): `BoardTDeckPro::begin()` first: it parks
-  EPD CS, SD CS, LoRa CS and LoRa RST high, starts I2C at 100 kHz, checks the
-  revision and, on V1.0, sets the rails (modem, GPS, gyro, motor and keyboard
-  light off; the LoRa rail stays on while awake, as the vendor firmware and
-  Launcher keep it, because the radio sits on the SD and panel bus). Nothing
-  revision-specific is latched before that: the profile's power latches are
-  unassigned. Then touch (`InputManager::begin()`), then the keyboard hook, then
-  the SD card at 4 MHz, then the panel.
-- **Keyboard**: navigation keys reach every screen as buttons; text fields
-  switch the keyboard to typing (see the key map).
-- **Sleep**: the CST328 sleep command, then `BoardTDeckPro::prepareForSleep()`
-  (keyboard FIFO drained, unused rails driven off and held, LoRa CS and RST held
-  low with their rail, EPD CS held high), then the profile's SD CS hold, then
-  deep sleep with BOOT as the wake key (the vendor wakes on BOOT only).
+  keyboard and its light, pre-sleep hook).
+- **Panel.** Every refresh is the sequence measured on this panel: soft reset,
+  panel setting, power on, (Fast only: the partial waveform over the whole
+  screen), the old plane with what is on the glass, the new plane, refresh,
+  (Fast only: partial out after BUSY), power off. Full and Half refreshes use the
+  temperature-compensated waveform (about 3 s), Fast the partial one (about
+  0.8 s). 2 MHz SPI.
+- **Boot order** (`HalGPIO::begin()`, then `setup()`), final:
+  1. `BoardTDeckPro::begin()`: EPD CS (34) and SD CS (48) HIGH, before anything
+     else;
+  2. I2C at 100 kHz and the revision check;
+  3. on V1.0: modem, GPS and gyro rails, motor and key light off; the LoRa rail
+     (46) on, then LoRa CS (3) and LoRa RST (4) HIGH;
+  4. touch (`InputManager::begin()`) and the keyboard hook;
+  5. the charger profile (`HalPowerManager::begin()`);
+  6. the SD card at 4 MHz (`Storage.begin()`);
+  7. the panel's first refresh.
+
+  Measured on the owner's V1.0: the card (32 GB SDHC, FAT32) mounted in a plain
+  Arduino sketch at 20 MHz with chip selects 34, 3 and 48 HIGH, the LoRa rail
+  LOW and no panel initialization before it. So the card needs every chip select
+  on the bus HIGH first, and neither the panel nor a powered radio. 4 MHz is kept
+  as the conservative clock. Nothing revision-specific is latched before step 1:
+  the profile's power latches are unassigned. The LoRa rail stays on while awake,
+  as the vendor firmware and Launcher keep it, so the radio on the shared bus is
+  powered and deselected; its standby current is the cost
+  (`-DFREEINK_TDECK_PRO_LORA_RAIL_AWAKE=0` turns it off and leaves its CS and
+  reset undriven).
+- **Charger.** At every boot the BQ25896 gets the vendor factory profile: 512 mA
+  fast charge (its power-on value is 2048 mA, 1.5C for this 1400 mAh cell),
+  1000 mA input limit, 4208 mV, 128 mA precharge and termination, 3.3 V minimum
+  system voltage, watchdog off (so the values stay).
+- **Keyboard.** Navigation keys reach every screen as buttons; text fields switch
+  the keyboard to typing (see the key map). A key tapped faster than the input
+  loop still counts.
+- **Key light** (GPIO42): off while reading and in menus. In a text field, a
+  typed key turns it on for 5 s from the last key. Leaving the field and sleep
+  turn it off.
+- **No front light** on V1.0: no light control in the control center, in
+  Settings or in the web settings.
+- **Sleep.** The CST328 sleep command, then `BoardTDeckPro::prepareForSleep()`
+  (keyboard FIFO drained, key light off, unused rails driven off and held, EPD CS
+  held high; motor, LoRa CS and LoRa RST released), then the profile's SD CS
+  hold, then deep sleep with BOOT as the wake key (the vendor wakes on BOOT
+  only). Every held pin is a digital pad (GPIO22 and up), whose hold ends at the
+  wake reset, so when a wake starts Launcher, Launcher and whatever app it starts
+  next find no pin latched. CrossPoint releases the same pins again when it
+  starts.
 - **Display**: no gray passes in the reader; the Text anti-aliasing switch is
-  hidden. Full refresh every 5 pages by default (the panel datasheet advises one
-  after five partial refreshes).
-- **Small-panel UI**: as on the Murphy M3 (5-10 pt reader cuts, default 7 pt,
-  6/7/8 pt UI faces, 0.6 density, 28 px minimum touch targets), plus a keyboard
-  whose keys shrink to fit under the text field on the 320 px screen.
+  hidden (device and web). Full refresh every 5 pages by default (the panel
+  datasheet advises one after five partial refreshes).
+- **Small-panel UI**: as on the Murphy M3 (5-10 pt reader cuts, default 7 pt;
+  SD TrueType fonts from 5 to 16 pt; 6/7/8 pt UI faces; 0.6 density; touch
+  targets at least 28 px, except the on-screen keyboard's keys, which shrink to
+  as little as 20 px so the keyboard fits under the text field on the 320 px
+  screen; the hardware keyboard types there anyway). Selections are outlined or
+  inverted, not filled with a gray dot pattern.
 
 ## Key map
 
@@ -83,7 +128,7 @@ only where Launcher has no character: the key at row 3, column 6 types `*`.
 | BOOT (side) | power | hold 0.4 s to sleep; hold to wake |
 
 Touch works everywhere as well: taps, the header arrow and a swipe from the left
-edge for Back.
+edge for Back, the status bar for the control center.
 
 **Text fields** (Wi-Fi password, search, sync credentials, OPDS, bookmarks and
 every other field use the same screen): keys type instead of navigating.
@@ -95,59 +140,52 @@ every other field use the same screen): keys type instead of navigating.
 | 2 | Alt `z x c v b n m $` Enter | Alt `Z X C V B N M 0` Enter | Alt `7 8 9 ? ! , . 0` Enter |
 | 3 | Space, Shift, `*`, Space, Sym, Shift | same | Space, Shift, `0`, Space, Sym, Shift |
 
-Enter saves, Backspace deletes, Alt + Backspace cancels. Shift and Sym act while
-held; Shift pressed while Sym is held toggles caps lock. The on-screen keyboard
-stays on screen for touch typing.
+Enter saves, Backspace deletes, Alt + Backspace cancels (the screen's tip line
+says so). Shift and Sym act while held; Shift pressed while Sym is held toggles
+caps lock. The on-screen keyboard stays on screen for touch typing.
 
 ## Bench checklist, in order
 
 Serial log at 115200 on the native USB port. Each step names what to look for.
 
-1. **Card first.** Check the microSD card with the vendor factory firmware. On
-   this unit a plain Arduino test got no answer to CMD0 (chip selects 34/3/48
-   high, LoRa rail low and high, 20 and 4 MHz); a badly seated card is the first
-   suspect.
-2. **Revision.** Flash `tdeckpro_v10`. Log:
-   `[HW] T-Deck Pro probe: 0x20=0 0x5A=0 0x23=<0|1> -> V1.0 (build: V1.0)`. On
-   a V1.1 or Max: the full-screen mismatch text and `[MAIN] This build is for
-   T-Deck Pro V1.0; ...`, and the board must not do anything else.
-3. **PSRAM.** About 10 s after boot: `[MEM] PSRAM: ... Total: ...`, about 8 MB.
-   Zero means `dio_qspi` is wrong for this module.
-4. **Display, card removed.** The "SD card error" screen: one full refresh,
-   upright in portrait, not mirrored. Full and Half refreshes take about 3 s
-   (temperature-compensated waveform), Fast under 1 s. No busy timeouts naming
-   ` GDEQ031_PON`, `_DRF` or `_POF`. Stripes in the bottom rows mean the OTP
-   resolution is not 240x320: rebuild with
-   `-DFREEINK_UC8253_GDEQ031_WRITE_TRES=1`. The first refresh after a soft reset
-   must not swap old and new frames.
-5. **SD card inserted.** `[SD] SD card detected`, Home appears, Browse Files lists
-   the card. Open a book and turn pages while the panel refreshes: no garbage
-   bands. If the card does not answer: try `-DFREEINK_TDECK_PRO_LORA_RAIL_AWAKE=0`,
-   then mounting after the panel's first refresh (the vendor's order); raise the
-   4 MHz clock only after it works.
-6. **Keyboard.** No `[HW] T-Deck Pro keyboard (TCA8418) did not answer`. W/S move
-   in lists, Enter selects, Backspace goes back. In a text field every key types
-   what the table says, in each layer; row 3 (Shift, `*`, Space, Sym, Shift) is
-   where it is printed. INT (GPIO15) goes low on a key.
+1. **Revision.** Flash `tdeckpro_v10`. Log:
+   `[HW] T-Deck Pro probe: 0x20=0 0x5A=0 0x23=<0|1> -> V1.0 (build: V1.0)`.
+2. **PSRAM.** About 10 s after boot: `[MEM] PSRAM: ... Total: ...`, about 8 MB.
+3. **Display.** The first full refresh: upright in portrait, not mirrored, no
+   horizontal lines, about 3 s. Turn pages: each Fast refresh (under 1 s)
+   changes the page. No busy timeouts naming ` GDEQ031_RST`, `_PON`, `_DRF` or
+   `_POF`. Stripes in the bottom rows mean the OTP resolution is not 240x320:
+   rebuild with `-DFREEINK_UC8253_GDEQ031_WRITE_TRES=1`.
+4. **SD card.** `[SD] SD card detected`, Home appears, Browse Files lists the
+   card. Open a book and turn pages while the panel refreshes: no garbage bands.
+5. **Keyboard.** No `[HW] T-Deck Pro keyboard (TCA8418) did not answer`. W/S move
+   in lists, Enter selects, Backspace goes back; a quick tap is never lost. In a
+   text field every key types what the table says, in each layer; row 3 (Shift,
+   `*`, Space, Sym, Shift) is where it is printed.
+6. **Key light.** Off in menus and the reader. In a text field it comes on with a
+   typed key and goes off 5 s after the last one, and at once on leaving the
+   field.
 7. **Touch.** Log `[INPUT] CST328 chip 0x.... project 0x.... fw ... res WxH ...`,
    not `CST328 info read failed; touch disabled`. The four corners land where
    the finger is; a 2 s hold gives one press and one release; a swipe from the
    left edge goes back.
 8. **Shared I2C bus.** Type, touch and wait for a battery poll at the same time:
    no I2C errors in the log.
-9. **Battery.** A plausible percentage; on USB the charging state. The BQ25896
-   runs at its power-on settings (not the vendor's 512 mA fast charge): watch the
-   charge rate and the cell temperature for 10 minutes before leaving it on
-   USB.
+9. **Charger.** Log `[PWR] Charger configured`. On USB with a partly charged
+   cell, the charge current is near 512 mA, not 2 A (a USB meter, or the gauge's
+   average current); the cell stays cool.
 10. **Sleep and wake.** BOOT held 0.4 s draws the sleep screen and sleeps; BOOT
     held wakes it, and the first frame after wake is clean (V1.0 sleeps the panel
-    by power-off only). Touch works after wake (reset pulse on GPIO45). Measure
-    the sleep current with the rails held off.
-11. **Reader.** 10 pages: a full refresh on every 5th, no dark flash (no gray
-    pass), legibility of 6-8 pt.
-12. **Launcher.** Install the `tdeckpro_v10-launcher` image from Launcher: it
-    boots the same way, and Settings > System lists no firmware update entries
-    (the other app slot belongs to Launcher).
+    by power-off only). Touch works after wake. Measure the sleep current.
+11. **Reader.** 10 pages: a full refresh on every 5th, no dark flash, legibility
+    of 6-8 pt.
+12. **Launcher.** Install the `tdeckpro_v10-launcher` image from Launcher next to
+    the two apps already there. It boots the same way; Settings > System lists no
+    firmware update entries. Put it to sleep, wake it with BOOT: Launcher's boot
+    screen draws and its card access works (no pin left latched), and CrossPoint
+    comes back. Start one of the other apps from Launcher after a CrossPoint
+    sleep: it finds its radio and card. The card's other folders (`ripple`,
+    `config.conf`, downloads) are untouched.
 13. **Wi-Fi and sync.** The sync test from the [Murphy M3 page](murphy-m3.md),
     with this board as one of the two devices.
 
@@ -157,7 +195,7 @@ Serial log at 115200 on the native USB port. Each step names what to look for.
   EPD reset).
 - Audio (PCM5102A on I2S 7/8/9), PDM microphone, LTE, GPS, LoRa, gyroscope,
   light sensor, vibration motor.
-- BQ25896 charge configuration, keyboard light, keyboard or touch wake.
+- Keyboard or touch wake.
 - CI and release matrix rows.
 
 The FreeInk SDK revision this needs: see [README.md](README.md).
