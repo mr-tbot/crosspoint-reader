@@ -248,7 +248,18 @@ TEST_F(ImageScalingTest, CmykJpegIsRefusedWithoutDrawing) {
   EXPECT_FALSE(jpg.decodeToFramebuffer("cmyk.jpg", renderer, config));
   EXPECT_FALSE(decodeScalarJpeg("cmyk.jpg", renderer, config));
   EXPECT_EQ(frame, initialFrame());
-  EXPECT_EQ(FileTest::files.count("image.pxc"), 0u);
+  EXPECT_EQ(FileTest::files.count(config.cachePath), 0u);
+}
+
+// A pixel cache written before the 4-component change holds the garbage JPEGDEC drew
+// for a CMYK JPEG. It must not be drawn once the converter refuses the JPEG.
+TEST_F(ImageScalingTest, PixelCacheFromBeforeTheCacheVersionIsIgnored) {
+  FileTest::files["cmyk.jpg"] = {std::begin(CMYK_JPEG), std::end(CMYK_JPEG)};
+  FileTest::files["cmyk.pxc"] = expectedCache([](int x, int y) { return (x + y) & 3; });
+  ImageBlock block("cmyk.jpg", "", config.maxWidth, config.maxHeight);
+  block.render(renderer, config.x, config.y);
+  EXPECT_EQ(frame, initialFrame());
+  EXPECT_GT(renderer.placeholders, 0u);
 }
 
 // JPEG segments for the frame-header tests. The hostile counts come from a review of the

@@ -34,7 +34,7 @@ class ImageTest : public ::testing::Test {
     config.maxWidth = WIDTH;
     config.maxHeight = HEIGHT;
     config.useExactDimensions = true;
-    config.cachePath = "image.pxc";
+    config.cachePath = "image_v2.pxc";  // what ImageBlock reads for image.*
     resetFrame();
   }
 

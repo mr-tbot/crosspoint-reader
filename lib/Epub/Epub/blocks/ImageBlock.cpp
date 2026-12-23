@@ -40,13 +40,18 @@ void ImageBlock::setExtractor(void* ctx, ExtractFn fn) {
 
 namespace {
 
+// The pixel cache (.pxc) header holds no version: the version is in the file name.
+// Bump it whenever the pixels cached for an image change, so caches from before are
+// ignored. v2: CMYK and other unsupported JPEGs are refused, not drawn as garbage.
+constexpr char PIXEL_CACHE_SUFFIX[] = "_v2.pxc";
+
 std::string getCachePath(const std::string& imagePath) {
-  // Replace extension with .pxc (pixel cache)
+  // Replace the extension with the pixel cache suffix
   size_t dotPos = imagePath.rfind('.');
   if (dotPos != std::string::npos) {
-    return imagePath.substr(0, dotPos) + ".pxc";
+    return imagePath.substr(0, dotPos) + PIXEL_CACHE_SUFFIX;
   }
-  return imagePath + ".pxc";
+  return imagePath + PIXEL_CACHE_SUFFIX;
 }
 
 bool readValidCacheHeader(HalFile& cacheFile, const int expectedWidth, const int expectedHeight, uint16_t& cachedWidth,
