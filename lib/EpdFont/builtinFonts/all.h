@@ -32,6 +32,13 @@
 #include <builtinFonts/ubuntu_7_regular.h>
 #include <builtinFonts/ubuntu_8_bold.h>
 #include <builtinFonts/ubuntu_8_regular.h>
+#if FREEINK_DEVICE_MURPHY
+// The Murphy M3's UI faces (classic Ubuntu, as its earlier firmware had them).
+#include <builtinFonts/murphy_ui_7_bold.h>
+#include <builtinFonts/murphy_ui_7_regular.h>
+#include <builtinFonts/murphy_ui_8_bold.h>
+#include <builtinFonts/murphy_ui_8_regular.h>
+#endif
 #else
 #include <builtinFonts/notosans_12_bold.h>
 #include <builtinFonts/notosans_12_bolditalic.h>

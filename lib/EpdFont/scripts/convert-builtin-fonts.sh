@@ -123,6 +123,25 @@ small_ui_face ubuntu_7_regular 7 Regular
 small_ui_face ubuntu_7_bold 7 Bold
 small_ui_face ubuntu_8_bold 8 Bold
 
+# Murphy M3 UI faces, bound under UI_10 (7 pt) and UI_12 (8 pt) on that board only:
+# the classic Ubuntu Regular and Bold its earlier firmware used, with stroke edges
+# kept (--bw-threshold 2, that firmware's 1-bit cutoff).
+murphy_ui_face() {
+  local font_name=$1 size=$2 style=$3
+  python fontconvert.py $font_name $size \
+    ../builtinFonts/source/Ubuntu/Ubuntu-${style}.ttf \
+    ../builtinFonts/source/NotoSans/NotoSans-${style}.ttf \
+    ../builtinFonts/source/NotoSansHebrew/NotoSansHebrew-${style}.ttf \
+    ../builtinFonts/source/NotoSansArabic/NotoSansArabic-${style}.ttf \
+    ../builtinFonts/source/Ubuntu/Ubuntu-Vietnamese-${style}.ttf \
+    --additional-intervals 0x05D0,0x05EA "${ARABIC_INTERVALS[@]}" --bw-threshold 2 > ../builtinFonts/${font_name}.h
+  echo "Generated ../builtinFonts/${font_name}.h"
+}
+murphy_ui_face murphy_ui_7_regular 7 Regular
+murphy_ui_face murphy_ui_7_bold 7 Bold
+murphy_ui_face murphy_ui_8_regular 8 Regular
+murphy_ui_face murphy_ui_8_bold 8 Bold
+
 echo ""
 echo "Running compression verification..."
 python verify_compression.py ../builtinFonts/

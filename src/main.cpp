@@ -118,6 +118,20 @@ READER_FONT_FAMILY(10)
 #endif  // OMIT_FONTS
 #undef READER_FONT_FAMILY
 
+#if FREEINK_DEVICE_MURPHY
+// The Murphy M3 keeps the faces of its earlier firmware: classic Ubuntu for the UI
+// and Noto Sans for small text.
+EpdFont smallFont(&notosans_6_regular);
+EpdFontFamily smallFontFamily(6, &smallFont);
+
+EpdFont ui10RegularFont(&murphy_ui_7_regular);
+EpdFont ui10BoldFont(&murphy_ui_7_bold);
+EpdFontFamily ui10FontFamily(7, &ui10RegularFont, &ui10BoldFont);
+
+EpdFont ui12RegularFont(&murphy_ui_8_regular);
+EpdFont ui12BoldFont(&murphy_ui_8_bold);
+EpdFontFamily ui12FontFamily(8, &ui12RegularFont, &ui12BoldFont);
+#else
 EpdFont smallFont(&ubuntu_6_regular);
 EpdFontFamily smallFontFamily(6, &smallFont);
 
@@ -128,6 +142,7 @@ EpdFontFamily ui10FontFamily(7, &ui10RegularFont, &ui10BoldFont);
 EpdFont ui12RegularFont(&ubuntu_8_regular);
 EpdFont ui12BoldFont(&ubuntu_8_bold);
 EpdFontFamily ui12FontFamily(8, &ui12RegularFont, &ui12BoldFont);
+#endif  // FREEINK_DEVICE_MURPHY
 #else
 EpdFont notosans14RegularFont(&notosans_14_regular);
 EpdFont notosans14BoldFont(&notosans_14_bold);

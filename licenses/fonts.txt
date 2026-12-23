@@ -485,7 +485,7 @@ http://scripts.sil.org/OFL
 Full terms: see the shared OFL 1.1 section at the end of this file.
 
 ========================================================================
-Ubuntu Sans and Ubuntu-Vietnamese
+Ubuntu, Ubuntu Sans and Ubuntu-Vietnamese
 Source: lib/EpdFont/builtinFonts/source/Ubuntu
 ========================================================================
 

@@ -26,6 +26,7 @@ parser.add_argument("--zopfli", dest="zopfli", action="store_true", help="Use Zo
 parser.add_argument("--glyph-x-nudge", dest="glyph_x_nudges", action="append", default=[], metavar="CODEPOINT,DX", help="Shift one glyph's outline DX/64 px sideways before rasterising (repeatable). For a stem that straddles a pixel boundary: in 1-bit mode both of its faint edge pixels turn black and the stem comes out a pixel too wide.")
 parser.add_argument("--force-autohint", dest="force_autohint", action="store_true", help="Force FreeType auto-hinter instead of native font hinting. Improves stem width consistency for fonts with weak or no native TrueType hints.")
 parser.add_argument("--ink-floor", dest="ink_floor", type=int, default=4, choices=range(1, 5), help="2-bit mode: the 4-bit coverage (1-4) from which a pixel gets the lightest ink level instead of white. The default 4 drops coverage 1-3, which is invisible on a grayscale panel; on a black-and-white panel every ink level prints black, so small cuts lose thin stroke edges. 3 keeps them.")
+parser.add_argument("--bw-threshold", dest="bw_threshold", type=int, default=6, choices=range(1, 16), help="1-bit mode: the 4-bit coverage (1-15) from which a pixel is black. The default 6 is about 38%% coverage; 2 inks thin stroke edges too, for faces whose strokes would otherwise break up.")
 parser.add_argument("--pnum", dest="pnum", action="store_true", help="Use proportional numerals (pnum OpenType feature) instead of default tabular figures. Reduces visual gaps between digits in running prose.")
 args = parser.parse_args()
 
@@ -382,7 +383,7 @@ for i_start, i_end in intervals:
                 px = px << (4 - (bitmap.width * bitmap.rows) % 4) * 2
                 pixels2b.append(px)
         else:
-            # Downsample to 1-bit bitmap - treat 6+ (of 15, about 38% coverage) as black
+            # Downsample to 1-bit bitmap - treat --bw-threshold+ (default 6 of 15, about 38% coverage) as black
             pixelsbw = []
             px = 0
             pitch = (bitmap.width // 2) + (bitmap.width % 2)
@@ -390,7 +391,7 @@ for i_start, i_end in intervals:
                 for x in range(bitmap.width):
                     px = px << 1
                     bm = pixels4g[y * pitch + (x // 2)]
-                    px += 1 if (bm >> ((x & 1) * 4)) & 0xF >= 6 else 0
+                    px += 1 if (bm >> ((x & 1) * 4)) & 0xF >= args.bw_threshold else 0
 
                     if (y * bitmap.width + x) % 8 == 7:
                         pixelsbw.append(px)
