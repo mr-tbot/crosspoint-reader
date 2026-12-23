@@ -52,7 +52,12 @@ int32_t bmpJpegRead(JPEGFILE* pFile, uint8_t* pBuf, int32_t len) {
   auto* f = reinterpret_cast<HalFile*>(pFile->fHandle);
   if (!f) return 0;
   int32_t n = f->read(pBuf, len);
-  if (n < 0) n = 0;
+  if (n < 0) {
+    // SdFat moves the file cursor before it reports the error: put it back, so a
+    // read that works again continues at iPos and not at a later byte.
+    f->seek(pFile->iPos);
+    n = 0;
+  }
   pFile->iPos += n;
   yieldDuringJpegIo();
   return n;

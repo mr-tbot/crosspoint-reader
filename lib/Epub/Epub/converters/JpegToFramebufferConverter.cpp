@@ -164,7 +164,12 @@ int32_t jpegRead(JPEGFILE* pFile, uint8_t* pBuf, int32_t len) {
   HalFile* f = reinterpret_cast<HalFile*>(pFile->fHandle);
   if (!f) return 0;
   int32_t bytesRead = f->read(pBuf, len);
-  if (bytesRead < 0) return 0;
+  if (bytesRead < 0) {
+    // SdFat moves the file cursor before it reports the error: put it back, so a
+    // read that works again continues at iPos and not at a later byte.
+    f->seek(pFile->iPos);
+    return 0;
+  }
   pFile->iPos += bytesRead;
   return bytesRead;
 }
