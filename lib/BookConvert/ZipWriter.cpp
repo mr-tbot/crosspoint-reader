@@ -5,6 +5,7 @@
 #include <Memory.h>
 #include <MinizConfig.h>
 
+#include <cstddef>
 #include <cstring>
 #include <memory>
 
@@ -29,16 +30,22 @@ ZipWriter::ZipWriter() = default;
 ZipWriter::~ZipWriter() = default;
 
 bool ZipWriter::begin(const char* path) {
+  offset = 0;
+  entries.clear();
+  failed = false;
+  oom = false;
+  stopped = false;
   out = makeUniqueNoThrow<HalFile>();
-  if (!out || !Storage.openFileForWrite("ZIPW", path, *out)) {
+  if (!out) {
+    LOG_ERR("ZIPW", "OOM: file handle");
+    oom = true;
+    return false;
+  }
+  if (!Storage.openFileForWrite("ZIPW", path, *out)) {
     LOG_ERR("ZIPW", "open for write failed: %s", path);
     out.reset();
     return false;
   }
-  offset = 0;
-  entries = GrowArray<Entry>();
-  failed = false;
-  oom = false;
   return true;
 }
 
@@ -61,9 +68,10 @@ bool ZipWriter::writeLocalHeader(const char* name, uint32_t crc, uint32_t size) 
   return true;
 }
 
-bool ZipWriter::addFile(const char* name, const uint8_t* data, size_t len) {
+// Checks the name and the 4 GB limit for an entry of len bytes and fills in its name and offset.
+bool ZipWriter::startEntry(const char* name, const size_t len, Entry& entry) {
   if (!out || failed) return false;
-  Entry entry{};
+  entry = Entry{};
   if (strlen(name) >= sizeof(entry.name)) {
     LOG_ERR("ZIPW", "entry name too long: %s", name);
     failed = true;
@@ -75,25 +83,85 @@ bool ZipWriter::addFile(const char* name, const uint8_t* data, size_t len) {
     failed = true;
     return false;
   }
-  const uint32_t crc = (uint32_t)mz_crc32(MZ_CRC32_INIT, data, len);
-  const uint32_t headerOffset = offset;
-  if (!writeLocalHeader(name, crc, (uint32_t)len) || (len && out->write(data, len) != len)) {
-    LOG_ERR("ZIPW", "write failed: %s", name);
-    failed = true;
-    return false;
-  }
-  offset += 30 + strlen(name) + (uint32_t)len;
   strcpy(entry.name, name);
-  entry.crc = crc;
-  entry.size = (uint32_t)len;
-  entry.offset = headerOffset;
-  if (!entries.push(entry)) {
+  entry.offset = offset;
+  return true;
+}
+
+// Stored as the three numbers, then the name with its NUL: names are mostly far shorter than
+// Entry::name.
+bool ZipWriter::pushEntry(const Entry& entry) {
+  uint8_t record[ENTRY_FIXED + sizeof(entry.name)];
+  static_assert(offsetof(Entry, name) == ENTRY_FIXED);
+  memcpy(record, &entry, ENTRY_FIXED);
+  const size_t nameBytes = strlen(entry.name) + 1;
+  memcpy(record + ENTRY_FIXED, entry.name, nameBytes);
+  if (!entries.append(record, ENTRY_FIXED + nameBytes)) {
     LOG_ERR("ZIPW", "OOM: entry %u", (unsigned)entries.size());
     failed = true;
     oom = true;
     return false;
   }
   return true;
+}
+
+bool ZipWriter::addFile(const char* name, const uint8_t* data, size_t len) {
+  Entry entry;
+  if (!startEntry(name, len, entry)) return false;
+  entry.crc = (uint32_t)mz_crc32(MZ_CRC32_INIT, data, len);
+  entry.size = (uint32_t)len;
+  if (!writeLocalHeader(name, entry.crc, entry.size) || (len && out->write(data, len) != len)) {
+    LOG_ERR("ZIPW", "write failed: %s", name);
+    failed = true;
+    return false;
+  }
+  offset += 30 + strlen(name) + (uint32_t)len;
+  return pushEntry(entry);
+}
+
+bool ZipWriter::beginEntry(const char* name) {
+  if (!startEntry(name, 0, pending)) return false;
+  pending.crc = MZ_CRC32_INIT;
+  if (!writeLocalHeader(name, 0, 0)) {
+    LOG_ERR("ZIPW", "write failed: %s", name);
+    failed = true;
+    return false;
+  }
+  offset += 30 + strlen(name);
+  return true;
+}
+
+bool ZipWriter::writeEntry(const uint8_t* data, const size_t len) {
+  if (!out || failed) return false;
+  if (static_cast<uint64_t>(offset) + len > UINT32_MAX) {
+    LOG_ERR("ZIPW", "archive would exceed 4 GB: %s", pending.name);
+    failed = true;
+    return false;
+  }
+  if (len && out->write(data, len) != len) {
+    LOG_ERR("ZIPW", "write failed: %s", pending.name);
+    failed = true;
+    return false;
+  }
+  pending.crc = (uint32_t)mz_crc32(pending.crc, data, len);
+  pending.size += (uint32_t)len;
+  offset += (uint32_t)len;
+  return true;
+}
+
+bool ZipWriter::endEntry() {
+  if (!out || failed) return false;
+  // CRC, compressed and uncompressed size sit at offset 14 of the local header.
+  uint8_t sizes[12];
+  le32(sizes, pending.crc);
+  le32(sizes + 4, pending.size);
+  le32(sizes + 8, pending.size);
+  if (!out->seek(pending.offset + 14) || out->write(sizes, sizeof(sizes)) != sizeof(sizes) || !out->seek(offset)) {
+    LOG_ERR("ZIPW", "write failed: %s", pending.name);
+    failed = true;
+    return false;
+  }
+  return pushEntry(pending);
 }
 
 bool ZipWriter::addEpubSkeleton() {
@@ -107,16 +175,21 @@ bool ZipWriter::addEpubSkeleton() {
          addFile("META-INF/container.xml", reinterpret_cast<const uint8_t*>(CONTAINER), sizeof(CONTAINER) - 1);
 }
 
-bool ZipWriter::finish() {
+bool ZipWriter::finish(const ConvertProgress& progress, const int percent) {
   if (!out || failed) return false;
   if (entries.size() > UINT16_MAX) {
     LOG_ERR("ZIPW", "too many entries for a ZIP without ZIP64: %u", (unsigned)entries.size());
     return false;
   }
   const uint32_t cdStart = offset;
-  for (size_t i = 0; i < entries.size(); i++) {
-    const Entry& e = entries[i];
-    const size_t nameLen = strlen(e.name);
+  uint32_t reportedAt = offset;
+  ChunkList::Reader reader(entries);
+  for (const uint8_t* rec; (rec = reader.peek()) != nullptr;) {
+    Entry e;
+    memcpy(&e, rec, ENTRY_FIXED);
+    const size_t nameLen = strlen(reinterpret_cast<const char*>(rec + ENTRY_FIXED));
+    memcpy(e.name, rec + ENTRY_FIXED, nameLen + 1);
+    reader.skip(ENTRY_FIXED + nameLen + 1);
     uint8_t h[46];
     le32(h + 0, 0x02014b50);
     le16(h + 4, 20);  // version made by
@@ -138,6 +211,15 @@ bool ZipWriter::finish() {
     if (out->write(h, sizeof(h)) != sizeof(h)) return false;
     if (out->write(e.name, nameLen) != nameLen) return false;
     offset += 46 + (uint32_t)nameLen;
+    // Thousands of chapters make a directory of a megabyte.
+    if (offset - reportedAt >= PROGRESS_IO_BYTES) {
+      reportedAt = offset;
+      if (!progress.report(percent)) {
+        stopped = true;
+        failed = true;
+        return false;
+      }
+    }
   }
   uint8_t eocd[22];
   le32(eocd + 0, 0x06054b50);

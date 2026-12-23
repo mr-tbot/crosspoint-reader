@@ -5,10 +5,16 @@ Generates small MOBI and PDF samples, converts them with BookConversionHarness (
 AddressSanitizer + UBSan), and checks the EPUBs with Python's zipfile and XML parsers and with
 the firmware's own ZIP reader. Malformed and mutated inputs must be refused without a crash.
 
-Every conversion runs under a device-like heap of HEAP_BUDGET bytes: an unchecked allocation
-past it aborts the harness, as it would abort the firmware (no C++ exceptions on the device).
+Every conversion runs under a device-like heap: an unchecked allocation past it aborts the
+harness, as it would abort the firmware (no C++ exceptions on the device). MOBI conversions get
+MOBI_HEAP_BUDGET, the bound the streaming converter keeps whatever the length of the book; PDF
+conversions get HEAP_BUDGET.
 
 Usage: test_book_conversion.py PATH_TO_BookConversionHarness
+
+With BOOKCONV_REFERENCE_HARNESS set to a harness built from an older revision, every conversion
+the suite runs without fault options is also run through that harness, under REFERENCE_BUDGET,
+and the two results must agree: where the reference converts, the EPUBs must be byte-identical.
 """
 import hashlib
 import html
@@ -16,6 +22,7 @@ import html.parser
 import os
 import random
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -29,6 +36,11 @@ import zlib
 HARNESS = None
 # PSRAM a conversion may use on an 8 MB board, give or take what the reader holds already.
 HEAP_BUDGET = 8 * 1024 * 1024
+# What a MOBI conversion may use, for any book (docs/file-formats.md, "Conversion memory").
+MOBI_HEAP_BUDGET = 2 * 1024 * 1024
+# Card I/O between two progress reports of a MOBI conversion: 256 KB read (PROGRESS_IO_BYTES),
+# what those reads write, and one chapter.
+MOBI_IO_GAP = 768 * 1024
 ENV = dict(os.environ, ASAN_OPTIONS="detect_leaks=1:abort_on_error=0:exitcode=86",
            UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1:exitcode=87", BOOKCONV_HEAP_BUDGET=str(HEAP_BUDGET))
 
@@ -41,11 +53,55 @@ def run(*args, timeout=120, budget=HEAP_BUDGET):
     return proc.stdout
 
 
-def convert(src, cache, *options, budget=HEAP_BUDGET, timeout=120):
-    """Options as the harness takes them: cancel=N, diskfull=N, failread=N, failwrite=N, failopen=T, failrename=T."""
-    out = run("convert", src, cache, os.path.join(cache, "converted.epub"), *options, budget=budget,
-              timeout=timeout).decode()
+# The reference harness keeps a whole MOBI text in memory: give it room for the largest.
+REFERENCE_BUDGET = 64 * 1024 * 1024
+REFERENCE = os.environ.get("BOOKCONV_REFERENCE_HARNESS")
+DIFFERENTIAL = {}  # outcome and format -> count
+
+
+def differential(src, result, epub, budget):
+    """Converts src with the reference harness and checks it agrees with `result`."""
+    def count(outcome):
+        key = outcome + (" pdf" if src.lower().endswith(".pdf") else " mobi")
+        DIFFERENTIAL[key] = DIFFERENTIAL.get(key, 0) + 1
+
+    ref_cache = tempfile.mkdtemp(prefix="ref_")
+    try:
+        ref_epub = os.path.join(ref_cache, "c", "converted.epub")
+        env = dict(ENV, BOOKCONV_HEAP_BUDGET=str(REFERENCE_BUDGET))
+        proc = subprocess.run([REFERENCE, "convert", src, os.path.dirname(ref_epub), ref_epub], capture_output=True,
+                              timeout=900, env=env)
+        if proc.returncode != 0:
+            raise AssertionError(f"reference harness exited {proc.returncode}: {proc.stderr.decode()[-2000:]}")
+        ref = dict(kv.split("=") for kv in proc.stdout.decode().split())["result"]
+        if result == "NoMemory" and ref != "NoMemory" and budget < REFERENCE_BUDGET:  # ran short by design
+            count("skipped_no_memory")
+            return
+        if ref != "Ok" or result != "Ok":
+            assert ref == result, f"{os.path.basename(src)}: reference {ref}, now {result}"
+            count("both_failed")
+            return
+        assert read_bytes(ref_epub) == read_bytes(epub), f"{os.path.basename(src)}: EPUB differs from the reference"
+        count("identical")
+    finally:
+        shutil.rmtree(ref_cache, ignore_errors=True)
+
+
+def default_budget(src):
+    return HEAP_BUDGET if src.lower().endswith(".pdf") else MOBI_HEAP_BUDGET
+
+
+def convert(src, cache, *options, budget=None, timeout=120):
+    """Options as the harness takes them: cancel=N, diskfull=N, failread=N, failwrite=N, failalloc=N, failopen=T,
+    failrename=T."""
+    budget = budget or default_budget(src)
+    epub = os.path.join(cache, "converted.epub")
+    out = run("convert", src, cache, epub, *options, budget=budget, timeout=timeout).decode()
     fields = dict(kv.split("=") for kv in out.split())
+    if not src.lower().endswith(".pdf") and not options:
+        assert int(fields["max_io_gap"]) <= MOBI_IO_GAP, f"{os.path.basename(src)}: {fields['max_io_gap']} bytes of I/O between reports"
+    if REFERENCE and not options:
+        differential(src, fields["result"], epub, budget)
     return fields
 
 
@@ -123,11 +179,12 @@ def build_mobi(text: bytes, *, title="Sample Book", author="Jane Writer", encodi
     chunks = [text[i:i + record_size] for i in range(0, len(text), record_size)] or [b""]
     rng = random.Random(len(text))
     records = []
+    compressed = {}  # large generated books repeat their records
     for ci, chunk in enumerate(chunks):
         if compression == 2:
-            body = palmdoc_compress(chunk)
+            body = compressed.get(chunk) or compressed.setdefault(chunk, palmdoc_compress(chunk))
         elif compression == 17480:
-            body = huff.encode(chunk)
+            body = compressed.get(chunk) or compressed.setdefault(chunk, huff.encode(chunk))
         else:
             body = chunk
         trailer = b""
@@ -676,8 +733,12 @@ def check_epub(testcase, path):
                     "identifier": meta.findtext(f"{DC}identifier")}
         cover = [m.get("content") for m in meta.iter(f"{OPF}meta") if m.get("name") == "cover"]
         metadata["cover"] = manifest[cover[0]].get("href") if cover else None
-        # The firmware's own ZIP reader must read the same bytes.
-        testcase.assertEqual(run("readzip", path, rootfile), z.read(rootfile))
+        # The firmware's own ZIP reader must read the same bytes, the streamed entries (package
+        # files, MOBI images) included.
+        streamed = [rootfile, base + manifest["ncx"].get("href")]
+        streamed += [n for n in z.namelist() if n.startswith(base + "images/")][:3]
+        for name in streamed:
+            testcase.assertEqual(run("readzip", path, name), z.read(name), name)
         return metadata, texts, z.namelist(), {n: z.read(n) for n in z.namelist() if n.startswith(base + "images/")}
 
 
@@ -882,10 +943,441 @@ class MobiTests(unittest.TestCase):
                 src = self.write(name, data)
                 work = os.path.join(self.dir, "fuzz_" + name)
                 os.mkdir(work)
-                out = run("fuzz", src, work, 1000, 1234, timeout=900).decode()
+                out = run("fuzz", src, work, 1000, 1234, timeout=900, budget=MOBI_HEAP_BUDGET).decode()
                 self.assertTrue(out.startswith("fuzz-done"), out)
                 print(out.strip(), file=sys.stderr)
                 check_fuzz_outputs(self, work)
+
+
+# ---------------------------------------------------------------- streaming MOBI
+
+
+class Lcg:
+    """Deterministic numbers for generated books, the same on every Python version."""
+
+    def __init__(self, seed):
+        self.x = seed
+
+    def below(self, n):
+        self.x = (self.x * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return (self.x >> 33) % n
+
+
+# Markup that must survive being cut anywhere by a record boundary: tags with attributes, named,
+# numeric, unknown and unterminated entities, a comment, UTF-8 of every length and a bad sequence.
+SPLIT_CONSTRUCTS = [
+    '<p align="center">', '<img recindex="00001">', "</div>", "<!-- note -->", "<mbp:pagebreak/>",
+    "&eacute;", "&#8212;", "&#x263A;", "&bogus;", "&#12345 ", "&amp", "\u00e9", "\u2014", "\U0001F600",
+]
+
+
+def story_block(k, encoding, images, size=4096):
+    """Block k of a generated book: `size` bytes of chapter markup, cut nowhere inside a construct."""
+    r = Lcg(k * 7919 + 17)
+    uni = encoding == 65001
+    enc = "utf-8" if uni else "cp1252"
+    parts = []
+    if r.below(4) == 0:
+        parts.append(f"<mbp:pagebreak/><h2>Chapter {k} &mdash; caf\u00e9</h2>")
+    if r.below(9) == 0:
+        parts.append("<div><i>")  # never closed: the chapter can only split at its hard limit
+    words = "light dark river stone \u00e9t\u00e9 na\u00efve \u2018quoted\u2019 caf\u00e9".split()
+    if uni:
+        words += ["\u65e5\u672c\u8a9e", "\U0001F600", "\u0436\u0443\u043a"]
+    while True:
+        kind = r.below(10)
+        text = " ".join(words[r.below(len(words))] for _ in range(5 + r.below(40)))
+        if kind == 0:
+            p = f'<p align="{["center", "right", "left", "justify", "middle"][r.below(5)]}">{text}</p>'
+        elif kind == 1:
+            # Links by text offset, far forward and far back: stripped, their text kept.
+            p = f"<p>See <a filepos={r.below(30_000_000):010d}>section {r.below(99)}</a> and " \
+                f'<a href="#filepos{r.below(1000)}">back</a>.</p>'
+        elif kind == 2 and images:
+            p = f'<p><img recindex="{1 + r.below(images + 1):05d}"> {text}</p>'
+        elif kind == 3:
+            p = f"<p>Fish &amp; chips &lt;tag&gt; &eacute;t&eacute; &#8212; &#x263A; &bogus; &#;{text}</p>"
+        elif kind == 4:
+            p = f"<blockquote><p><b>{text}</b> <font size=2>{text}</font><br><hr/><xyz>{text}</xyz></blockquote>"
+        elif kind == 5:
+            p = f"<!-- comment {k} --><h3>{text}</h3><p>{text}</p>"
+        else:
+            p = f"<p>{text}</p>"
+        data = "".join(parts + [p]).encode(enc, errors="replace")
+        if len(data) > size - 64:
+            break
+        parts.append(p)
+    data = "".join(parts).encode(enc, errors="replace")
+    return data + b" " * (size - len(data))
+
+
+def large_book(megabytes, compression, encoding, images):
+    """A book of `megabytes` MB of text from 48 distinct 4 KB blocks, with `images` image records."""
+    pool = [story_block(k, encoding, images) for k in range(48)]
+    order = Lcg(megabytes * 131 + compression)
+    text = b"".join(pool[order.below(len(pool))] for _ in range(megabytes * 256))
+    imgs = []
+    for n in range(images):
+        if n % 3 == 0:
+            imgs.append(build_gif(5, 6, GIF_PALETTE, GIF_INDICES))
+        else:
+            imgs.append(b"\xff\xd8\xff\xe0" + bytes([n]) * (1000 + 3000 * n))
+    huff = None
+    if compression == 17480:
+        huff = HuffCodec(["the ", "and ", "light ", "dark ", "river ", "stone ", "<p>", "</p>"], nested=["</p><p>"])
+    return build_mobi(text, encoding=encoding, compression=compression, huff=huff, images=imgs,
+                      cover_index=0 if images else None, extra_flags=3)
+
+
+def boundary_text(encoding):
+    """Each of SPLIT_CONSTRUCTS cut by a 4096-byte record boundary at every offset."""
+    enc = "utf-8" if encoding == 65001 else "cp1252"
+    text = bytearray(b"<p>")
+    for construct in SPLIT_CONSTRUCTS:
+        c = construct.encode(enc, errors="replace")
+        for k in range(1, len(c)):
+            while len(text) % 4096 != 4096 - k:
+                text += b"x" if len(text) % 7 else b" "
+            text += c + b" words "
+    return bytes(text)
+
+
+def hard_limit_books():
+    """Chapters that reach their limits in different ways, with the cut shifted byte by byte."""
+    books = {}
+    for shift in range(0, 6):
+        pad = "x" * shift
+        # One flow with no block boundary: split at the first space past the hard limit.
+        books[f"flow_{shift}"] = ("<div><i>" + pad + "word " * 140000).encode()
+        # No space at all: split once the slack past the hard limit is used up.
+        books[f"nospace_{shift}"] = ("<div>" + pad + "y" * 700000).encode()
+        # Paragraphs: split at the first block opened past the soft limit.
+        books[f"paras_{shift}"] = b"".join(b"<p>" + b"z" * (97 + shift) + b"</p>" for _ in range(7000))
+        # Entities and tags right where the slack runs out.
+        books[f"amp_{shift}"] = ("<p>" + pad + "&amp;" * 140000).encode()
+    return books
+
+
+def epub_entries(path):
+    """The EPUB's entries in order, with the package identifier (it names the source bytes) masked."""
+    with zipfile.ZipFile(path) as z:
+        out = []
+        for info in z.infolist():
+            data = z.read(info)
+            if info.filename.endswith(".opf"):
+                data = re.sub(rb"mobi-[0-9a-f]{8}", b"mobi-ID", data)
+            out.append((info.filename, data))
+        return out
+
+
+# SHA-256 of the EPUBs the converter at c6c701e1 (the last that held the whole text) wrote for the
+# generated books: the streaming converter writes the same bytes. MobiToEpub::VERSION 6.
+GOLDEN = {
+    "amp_0.mobi": "c230aee6d3b401c5ef38fea84e5c4e80d96c76e458cd94a45bd6a7865a82af7f",
+    "amp_1.mobi": "6c6077827fe9ef110489f1b8f0aa9f3e26760feceb45ecb5e784e88693876870",
+    "amp_2.mobi": "3d1faf50c1f5a051cdeb3c95302f38ba978cf36b32b60dd84c839ece47b102ee",
+    "amp_3.mobi": "fc9732f86d27e26a87dea5ba718bb80a4740973e2bcaded090aef146fdfd85a7",
+    "amp_4.mobi": "a8db85eb2f1e936e8605656f1ea35a63b9bf48948841ed155eba7310cec58cc4",
+    "amp_5.mobi": "d47d1fe4095f40f70523e80ffa590fcf5a71091ef8dcb9188fa22f8e68c126f4",
+    "big_rec0.mobi": "7e883f6f4611b018defb5e1832986a4edbda326344ddde9a2f23eb7cac2d45fd",
+    "boundary_1252_1.mobi": "fa8a9988be6a37a3f682a89ccb422461478bd014280a54c1e5011ba1c0d45082",
+    "boundary_1252_17480.mobi": "6c415c72bc62c003689173a61495c74336c39e22785a17a888285c161356475d",
+    "boundary_1252_2.mobi": "84458fd00a24fa8ce21634f85384e88f81592fede21a3d5eb24115b6d04b5e93",
+    "boundary_65001_1.mobi": "de072debe77de509670a1d78ec488983f1412156ca779b20ec8c2d9960fe60e5",
+    "boundary_65001_17480.mobi": "308649464507bf6bd27dd053d0dce92c4b0a185362a13941667ab22c074298d1",
+    "boundary_65001_2.mobi": "9515c68d815e106c9095f771d8418379fb404b24ba8619993dc4286f1348bdbc",
+    "bounds.mobi": "d38df5ea45d180fed72a71f8326522f2fe575d3e3be65bc56281681cf61b0580",
+    "comment.mobi": "51d2acd3270b59321935180c9bd54779e7a134dbf41068522f671945888885fe",
+    "declared_1.mobi": "e28a433146eccc74d965f8e9bd252cecb28a1d71c216681c006652b65659eb52",
+    "declared_2.mobi": "08744d2f8d8fcbe5fcb9f6dd48b008bd6de9cc74e4400f731db062109a1d1514",
+    "digits.mobi": "480dd48d260ae0a064bfc9e872be46b09c944164918d5a6ba00e3ec407b916a2",
+    "flow_0.mobi": "18bcaf1b9e0bf428fffb0b07957c9de667865175c52b715a3e4bc44c893d0e27",
+    "flow_1.mobi": "e6becf155848d470dc0e2d93639aa75822d8024aa380e149bd23ef11e66e86b6",
+    "flow_2.mobi": "6dc0cef0fc32c80dc4b73dc15f22ed7dbfeee99c883304f6245bc161257cb8cb",
+    "flow_3.mobi": "b73daba7f7cbb108329c22cd2883afc03d5c8a2d81b15b80c3ea89eec776bf79",
+    "flow_4.mobi": "e4e2247f37147f09e0aa41bce7f9ebe51363d1ac9159eee9a3ffe3015faee2d0",
+    "flow_5.mobi": "76684758df7faf619c00aab0fa33876b841588d89b5385dc5a600a772d96d65b",
+    "large_10mb_17480_7img.mobi": "ab7546b3ef34990077ce410adafde0cc84c53bdb0e6dcb5dd9fbcd2a0e33d11c",
+    "large_10mb_1_0img.mobi": "6d1cb0ebeaa8f8964c812429850691968fcbe989cafb118ba5afce435eb9fd18",
+    "large_10mb_2_0img.mobi": "c5bdba9775d85e834a85e01259ba3b3425ca179cf7c5ffd81a61b2714030566d",
+    "large_20mb_17480_0img.mobi": "128c720600409466449a7eed7b33786b56b4d0adf459689d91c331f8c5895faf",
+    "large_20mb_1_7img.mobi": "fdae7a8d1409954f13b7c766b7a974de7c4628e6a9e74f56110dfb9d9bc28160",
+    "large_20mb_2_7img.mobi": "065d3d46cddf9ffd8aa09ae8b1fce398cae5be3efbb05ba137e17515f9aed308",
+    "large_5mb_17480_0img.mobi": "5c2c41acd367392d2b1b64b0812c3854d741144edee2a6dd5203ecce641f98d9",
+    "large_5mb_1_7img.mobi": "2d24c6d667a00289f61f51d641f4884a89958634e55688c976de15cacc3e66c5",
+    "large_5mb_2_7img.mobi": "8e3d46e7d750f3bcf276c8cabb6bda63b0f9d95befea76055027b313e5debba4",
+    "nospace_0.mobi": "6cde822653144e40e5e94bcbc3c4cba675a90996fac80086d246f66245c5805c",
+    "nospace_1.mobi": "f9ee7fe3dcc745ec94019d210b52ae8e834768701d5e21a9a48c21a1475c2d3d",
+    "nospace_2.mobi": "eed99589446cfc3bece874e9521649abcf03ded8248f8a5c1afb6430f09358fc",
+    "nospace_3.mobi": "5394cecdfb01f3e5cbccc640730d8646cade46b9b5f194d36c7fe03ebbf681bf",
+    "nospace_4.mobi": "787cf7c2a69c4496fdd24b07b3c12bfb8940bf09d35bf3ee62fcdd65af87bdb4",
+    "nospace_5.mobi": "057ddcb25d9b6fee8c4111d4f1e4afb6f568e0838a63f91b6b3042d61ce77214",
+    "oversized_1.mobi": "06f59b3619a687bfb2f8f31cbbc22e058ad339c92b89a7ed455ed36d508c26a9",
+    "oversized_2.mobi": "326166b844af30f594b10c310c6be30287cce8bf76fea34632061ce6d665f0bc",
+    "paras_0.mobi": "889613b89aac56c9e1047bbdd4da7ac0033858f93025093739106f040b159068",
+    "paras_1.mobi": "5f8bc26725c8890a23db65723a044d7bba99754d0dff7c6166a6a04e00c05c60",
+    "paras_2.mobi": "507eb668c7f5e1daa4a294a318181db5d074e33d2ea28a5784be21abdca1234f",
+    "paras_3.mobi": "617b3cf44920046d0d2f3dba165ae3151069ab8fd9553058dc7eb1e6814a4b4c",
+    "paras_4.mobi": "718bf3b6f28feae0f5625ce8d24318ea9aea4e92e31610b55b28d0e2f7766a41",
+    "paras_5.mobi": "8165a8b3bac1a601d4fcec6339a8e625a190ce10fcb3f94d089fa4018c69e9f8",
+    "recsize_17480_4096.mobi": "f8faa31f94b02a1d6427c8ebfda0bbc7cec4251c24ac760e02776b514fed5245",
+    "recsize_1_4096.mobi": "5c513b03aa237ea900c84f334bc701ac2af80fbee1dc2de5ff068353e62ddf32",
+    "recsize_2_4096.mobi": "dd8cc359c73a51d00691b56281174ec2eb557aeb58769e2799df041d8fdcf288",
+}
+
+
+class StreamingMobiTests(unittest.TestCase):
+    """The MOBI converter reads the text one record at a time: memory stays within MOBI_HEAP_BUDGET
+    whatever the length of the book, and the EPUB is the one the whole-text converter wrote."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def convert_book(self, name, data, golden=True):
+        src = os.path.join(self.dir, name)
+        with open(src, "wb") as f:
+            f.write(data)
+        cache = os.path.join(self.dir, "cache_" + name)
+        result = convert(src, cache, timeout=600)
+        self.assertEqual(result["result"], "Ok", name)
+        self.assertLessEqual(int(result["peak"]), MOBI_HEAP_BUDGET, name)
+        epub = os.path.join(cache, "converted.epub")
+        digest = hashlib.sha256(read_bytes(epub)).hexdigest()
+        if os.environ.get("BOOKCONV_PRINT_DIGESTS"):
+            if golden:
+                print(f'    "{name}": "{digest}",', file=sys.stderr)
+        elif golden:
+            self.assertEqual(digest, GOLDEN.get(name), f"{name}: not the EPUB the whole-text converter wrote")
+        os.remove(src)
+        return result, epub
+
+    def test_large_books_stay_within_the_budget(self):
+        # 5, 10 and 20 MB of text, more than the budget, for each compression, with and without images.
+        for mi, megabytes in enumerate((5, 10, 20)):
+            for ci, compression in enumerate((2, 17480, 1)):
+                images = 7 if (mi + ci) % 2 == 0 else 0
+                encoding = 65001 if ci != 1 or mi == 1 else 1252
+                name = f"large_{megabytes}mb_{compression}_{images}img.mobi"
+                with self.subTest(name):
+                    result, epub = self.convert_book(name, large_book(megabytes, compression, encoding, images))
+                    meta, texts, names, imgs = check_epub(self, epub)
+                    self.assertGreater(len(texts), megabytes * 1024 // 340, "the hard limit bounds a chapter")
+                    self.assertEqual(len(imgs), images, name)
+                    self.assertGreater(int(result["progress_calls"]), megabytes * 1024 // 256)
+                    os.remove(epub)
+
+    def test_constructs_cut_by_a_record_boundary(self):
+        for encoding in (65001, 1252):
+            for compression in (2, 17480, 1):
+                name = f"boundary_{encoding}_{compression}.mobi"
+                with self.subTest(name):
+                    text = boundary_text(encoding)
+                    huff = HuffCodec(["words "], nested=["xxxxxxx"]) if compression == 17480 else None
+                    data = build_mobi(text, encoding=encoding, compression=compression, huff=huff, extra_flags=7,
+                                      images=[build_gif(5, 6, GIF_PALETTE, GIF_INDICES)])
+                    result, epub = self.convert_book(name, data)
+                    # Each record is read once: a construct cut by a boundary is still in the window.
+                    self.assertLess(int(result["read_bytes"]), len(data) + 256 * 1024)
+                    _, texts, _, _ = check_epub(self, epub)
+                    # A reference without its ';' stays text here, where HTML would read it anyway.
+                    literal = text.replace(b"&#12345 ", b"&amp;#12345 ").replace(b"&amp ", b"&amp;amp ")
+                    self.assertEqual(" ".join(texts).split(),
+                                     expected_words(literal, "utf-8" if encoding == 65001 else "cp1252"))
+
+    def test_record_size_never_changes_the_epub(self):
+        # The same text in records of 1 to 4096 bytes: every tag, entity and character is cut at
+        # every offset, and a run of digits after "&#" spans many records before it turns out not
+        # to be a reference.
+        markup = (SAMPLE_HTML + "<p>&#" + "1" * 300 + " &#x" + "f" * 300 + " &#12;&#x;&#;</p>" +
+                  "<p>\u65e5\u672c\u8a9e \U0001F600 \u00e9</p>").encode() + b"<p>bad \xff\xc3 x \xe2\x82</p>"
+        # A bad UTF-8 lead looks three bytes ahead, so the '&' after it can start a token in the
+        # older record of the window, followed by digits that run past both.
+        markup += b"<p>" + b"".join(b" " * k + b"\xe2&#" + b"1" * 200 + b" x" for k in range(4)) + b"</p>"
+        images = [build_gif(5, 6, GIF_PALETTE, GIF_INDICES), b"\xff\xd8\xff\xe0" + b"\x00" * 40]
+        codec = HuffCodec(["the ", "and "], nested=["the quick "])
+        for compression in (1, 2, 17480):
+            reference = None
+            for record_size in (4096, 1, 2, 3, 7, 61):
+                name = f"recsize_{compression}_{record_size}.mobi"
+                with self.subTest(name):
+                    data = build_mobi(markup, encoding=65001, compression=compression, record_size=record_size,
+                                      huff=codec if compression == 17480 else None, images=images, cover_index=1,
+                                      extra_flags=3)
+                    _, epub = self.convert_book(name, data, golden=record_size == 4096)
+                    entries = epub_entries(epub)
+                    reference = reference or entries
+                    self.assertEqual(entries, reference, name)
+
+    def test_long_digit_run_is_read_again(self):
+        # "&#" and 300,000 digits with no ';': the '&' is text and the digits are read again from
+        # just after it, 73 records back.
+        body = b"<p>before &#" + b"7" * 300000 + b" after</p>"
+        _, epub = self.convert_book("digits.mobi", build_mobi(body, compression=2))
+        _, texts, _, _ = check_epub(self, epub)
+        self.assertEqual(" ".join(texts).split(), ["before", "&#" + "7" * 300000, "after"])
+
+    def test_chapters_at_the_limits(self):
+        for name, text in hard_limit_books().items():
+            with self.subTest(name):
+                _, epub = self.convert_book(name + ".mobi", build_mobi(text, compression=1))
+                sizes = {n: len(z) for n, z in epub_entries(epub) if n.endswith(".xhtml")}
+                self.assertGreaterEqual(len(sizes), 2, name)
+                self.assertLess(max(sizes.values()), 340 * 1024, name)
+
+    def test_every_table_at_its_bound(self):
+        # 65535 PDB records, 9999 chapters with 64-character headings, 2000 images and a text record
+        # of 128 KB: each table the converter keeps at its largest, together, within the budget.
+        chapters = []
+        for c in range(9999):
+            img = b'<img recindex="%d">' % (c + 1) if c < 2000 else b""
+            chapters.append(b"<h1>%05d " % c + b"H" * 70 + b"</h1><p>" + b"w " * 40 + img + b"</p>")
+        text = b"<mbp:pagebreak/>".join(chapters)
+        images = [b"\xff\xd8\xff\xe0" + struct.pack(">H", i) for i in range(2000)]
+        count = 65535 - 1 - len(images)
+        first = 65536  # one record of 64 KB of text and 64 KB the decoder never reaches
+        rest = text[first:]
+        step = -(-len(rest) // (count - 1))
+        recs = [text[:first] + b"\0" * (2 * 65536 + 16 - first)] + \
+            [rest[i * step:(i + 1) * step] for i in range(count - 1)]
+        data = pdb_book([raw_record0(1, len(text), count, first_image=1 + count)] + recs + images)
+        result, epub = self.convert_book("bounds.mobi", data)
+        with zipfile.ZipFile(epub) as z:
+            names = z.namelist()
+        self.assertEqual(sum(n.endswith(".xhtml") for n in names), 9999)
+        self.assertEqual(sum("/images/" in n for n in names), 2000)
+
+    def test_text_stops_at_its_declared_length(self):
+        # Records holding more than the header's text length: the text ends where the header says.
+        text = "".join(f"<p>{i} words \u00e9</p>" for i in range(3000)).encode()
+        for compression in (1, 2):
+            cut = len(text) - 5000
+            name = f"declared_{compression}.mobi"
+            with self.subTest(name):
+                _, epub = self.convert_book(name, build_mobi(text, encoding=65001, compression=compression,
+                                                             text_length=cut))
+                _, texts, _, _ = check_epub(self, epub)
+                self.assertEqual(" ".join(texts).split(), expected_words(text[:cut], "utf-8"))
+
+    def test_long_comment_reports_progress(self):
+        # A comment that never ends: 3 MB of text with no output, read in 4 KB records. Progress
+        # still comes every 64 KB of text, for the watchdog and the Back key.
+        body = b"<p>start</p><!-- " + b"hidden words " * (3 * 1024 * 1024 // 13)
+        result, epub = self.convert_book("comment.mobi", build_mobi(body, compression=1))
+        self.assertGreater(int(result["progress_calls"]), 3 * 1024 // 64)
+
+    def test_chapters_past_the_cap_are_refused(self):
+        body = b"<mbp:pagebreak/>".join(b"<p>" + b"x" * 130 + b"</p>" for _ in range(10000))
+        src = os.path.join(self.dir, "10000.mobi")
+        with open(src, "wb") as f:
+            f.write(text_book(body))
+        self.assertEqual(convert(src, os.path.join(self.dir, "c10000"))["result"], "Unsupported")
+
+    def test_oversized_text_records(self):
+        # Records past what their decoder can use (1 MB of PalmDOC or plain text with 64 KB of
+        # text each, trailing entries at the end): read only as far as the decoder can go. The
+        # text barely compresses, so PalmDOC needs about 1.5 record bytes per byte of text.
+        r = Lcg(5)
+        letters = bytes(range(0x61, 0x7B)) + bytes(range(0xC0, 0x100))
+        body = bytes(letters[r.below(len(letters))] if i % 9 else 0x20 for i in range(200000))
+        text = b"<p>" + body + b"</p>"
+        for compression in (1, 2):
+            recs = []
+            for i in range(0, len(text), 65536):
+                chunk = text[i:i + 65536]
+                stored = chunk if compression == 1 else palmdoc_compress(chunk)
+                # Padding the decoder never reaches, a multibyte trailer, then a trailing entry.
+                recs.append(stored + b"\x01" * (1000 * 1024 - len(stored)) + b"\x04" + trailing_entry(b"tbs"))
+            rec0 = bytearray(raw_record0(compression, len(text), len(recs), encoding=1252))
+            struct.pack_into(">H", rec0, 0xF2, 3)
+            name = f"oversized_{compression}.mobi"
+            with self.subTest(name):
+                result, epub = self.convert_book(name, pdb_book([bytes(rec0)] + recs))
+                _, texts, _, _ = check_epub(self, epub)
+                self.assertEqual(" ".join(texts).split(), body.decode("cp1252").split())
+                self.assertLess(int(result["peak"]), 1024 * 1024)
+                if compression == 2:
+                    self.assertGreater(len(palmdoc_compress(text[:65536])), 65536, "the test needs a dense record")
+
+    def test_large_record0_is_released(self):
+        # Record 0 padded to 1 MB: read whole while loading (1 MB of peak), then not kept for the
+        # conversion (another half megabyte).
+        rec0 = raw_record0(1, 9, 1) + b"\0" * (1000 * 1024)
+        result, _ = self.convert_book("big_rec0.mobi", pdb_book([rec0, b"<p>hi</p>"]))
+        self.assertLess(int(result["peak"]), 1300 * 1024)
+
+    def test_cdic_total_is_capped(self):
+        # A HUFF/CDIC book with unused CDIC records of 128 KB after its real ones: 15 of them keep
+        # the dictionary under its 2 MB cap and the book converts; 17 go over and it is refused.
+        for pads, expected in ((15, "Ok"), (17, "Unsupported")):
+            codec = HuffCodec(["the "])
+            real = codec.cdic_records()
+            pad = b"CDIC" + struct.pack(">III", 16, 0, codec.code_bits) + b"\0" * (128 * 1024)
+            codec.cdic_records = lambda real=real, pad=pad, pads=pads: real + [pad] * pads
+            data = build_mobi(b"<p>the text of the book</p>", encoding=65001, compression=17480, huff=codec)
+            src = os.path.join(self.dir, f"cdic_{pads}.mobi")
+            with open(src, "wb") as f:
+                f.write(data)
+            with self.subTest(pads=pads):
+                # The dictionary itself is what this book holds: give it room past MOBI_HEAP_BUDGET.
+                result = convert(src, os.path.join(self.dir, f"c_cdic_{pads}"), budget=4 << 20)
+                self.assertEqual(result["result"], expected)
+
+    def test_every_refused_allocation_fails_the_book(self):
+        # Each nothrow allocation of a conversion refused in turn: NoMemory and nothing cached.
+        gif = build_gif(5, 6, GIF_PALETTE, GIF_INDICES)
+        codec = HuffCodec(["the ", "and "], nested=["the quick "])
+        books = {"alloc_cp1252.mobi": build_mobi(SAMPLE_HTML.encode("cp1252"), images=[gif], cover_index=0,
+                                                 record_size=512),
+                 "alloc_huff.mobi": build_mobi(SAMPLE_HTML.encode(), encoding=65001, compression=17480, huff=codec,
+                                               images=[gif], cover_index=0, extra_flags=3)}
+        for name, data in books.items():
+            src = os.path.join(self.dir, name)
+            with open(src, "wb") as f:
+                f.write(data)
+            clean = convert(src, os.path.join(self.dir, "clean_" + name))
+            self.assertEqual(clean["result"], "Ok")
+            allocs = int(clean["allocs"])
+            self.assertGreater(allocs, 10)
+            for n in range(1, allocs + 1):
+                with self.subTest(name=name, failalloc=n):
+                    cache = os.path.join(self.dir, f"a_{name}_{n}")
+                    self.assertEqual(convert(src, cache, f"failalloc={n}")["result"], "NoMemory")
+                    self.assertFalse(os.path.exists(os.path.join(cache, "converted.epub")))
+                    self.assertFalse(os.path.exists(os.path.join(cache, "converted.tag")))
+
+    def test_small_heaps_fail_cleanly(self):
+        # Heaps too small for the conversion: NoMemory and nothing cached, or the same EPUB. Never
+        # an unchecked allocation (the harness aborts on one).
+        gif = build_gif(5, 6, GIF_PALETTE, GIF_INDICES)
+        codec = HuffCodec(["the ", "and "], nested=["the quick "])
+        books = {"small_cp1252.mobi": build_mobi(SAMPLE_HTML.encode("cp1252"), images=[gif], cover_index=0),
+                 "small_huff.mobi": build_mobi(SAMPLE_HTML.encode(), encoding=65001, compression=17480, huff=codec,
+                                               images=[gif], cover_index=0, extra_flags=3)}
+        for name, data in books.items():
+            src = os.path.join(self.dir, name)
+            with open(src, "wb") as f:
+                f.write(data)
+            reference = read_bytes(os.path.join(self.convert_book(name, data, golden=False)[1]))
+            with open(src, "wb") as f:
+                f.write(data)
+            outcomes = set()
+            for budget in range(16 << 10, 720 << 10, 8 << 10):
+                with self.subTest(name=name, budget=budget):
+                    cache = os.path.join(self.dir, f"c_{name}_{budget}")
+                    result = convert(src, cache, budget=budget)["result"]
+                    outcomes.add(result)
+                    epub = os.path.join(cache, "converted.epub")
+                    if result == "Ok":
+                        self.assertEqual(read_bytes(epub), reference)
+                    else:
+                        self.assertEqual(result, "NoMemory")
+                        self.assertFalse(os.path.exists(epub))
+            self.assertEqual(outcomes, {"Ok", "NoMemory"}, name)
+
 
 
 class CacheAndIdentityTests(unittest.TestCase):
@@ -1135,6 +1627,8 @@ class CacheAndIdentityTests(unittest.TestCase):
                                    b"/BitsPerComponent 8 /Filter /FlateDecode", zlib.compress(gray))]}
         books = {"book.mobi": build_mobi(SAMPLE_HTML.encode("cp1252"), images=[
                      build_gif(5, 6, GIF_PALETTE, GIF_INDICES), b"\xff\xd8\xff\xe0" + b"\x00" * 40], cover_index=1),
+                 # Text in eight records: a record that fails after the first must still fail the book.
+                 "records.mobi": build_mobi(SAMPLE_HTML.encode("cp1252"), record_size=160),
                  "book.pdf": build_pdf(PdfTests.PAGES[:4], images=pdf_images, title="Faults")}
         for name, data in books.items():
             src = self.write(name, data)
@@ -1558,6 +2052,35 @@ class HostileInputTests(unittest.TestCase):
         with zipfile.ZipFile(epub) as z:
             ncx = z.read("OEBPS/toc.ncx")
         self.assertEqual(ncx.count(b"&amp;" * 60), 9990)
+        self.assertGreater(int(result["progress_calls"]), 9990 // 16, "progress every 16 chapters")
+        # Below the budget the conversion fails with NoMemory or writes the same bytes.
+        reference = read_bytes(epub)
+        outcomes = set()
+        for budget in range(1200 << 10, MOBI_HEAP_BUDGET, 48 << 10):
+            with self.subTest(budget=budget):
+                low, low_epub = self.run_book(f"chapters_low_{budget}.mobi", data, expected=None, budget=budget,
+                                              seconds=60)
+                outcomes.add(low["result"])
+                if low["result"] == "Ok":
+                    self.assertEqual(read_bytes(low_epub), reference)
+                else:
+                    self.assertEqual(low["result"], "NoMemory")
+        self.assertEqual(outcomes, {"Ok", "NoMemory"})
+        # Just below the smallest heap that converts, a kilobyte at a time: one more chapter title
+        # or ZIP entry block that does not fit must fail the conversion, not drop the entry.
+        lo, hi = 1200 << 10, MOBI_HEAP_BUDGET
+        while hi - lo > 1024:
+            mid = (lo + hi) // 2
+            ok = self.run_book(f"chapters_min_{mid}.mobi", data, expected=None, budget=mid, seconds=60)[0]
+            lo, hi = (lo, mid) if ok["result"] == "Ok" else (mid, hi)
+        for budget in range(hi - (48 << 10), hi, 1024):
+            with self.subTest(budget=budget):
+                low, low_epub = self.run_book(f"chapters_fine_{budget}.mobi", data, expected=None, budget=budget,
+                                              seconds=60)
+                if low["result"] == "Ok":
+                    self.assertEqual(read_bytes(low_epub), reference)
+                else:
+                    self.assertEqual(low["result"], "NoMemory")
         # The lists grow in steps, so an unchecked one aborts only in narrow windows of heap size.
         for budget in range(6 << 20, (7 << 20) + 1, 32 << 10):
             with self.subTest(budget=budget):
@@ -1910,9 +2433,9 @@ class HostileInputTests(unittest.TestCase):
         self.assertEqual(parse_png(png)[4], pixels)
 
     def test_zip_write_failure_is_sticky(self):
-        # After one failed write no entry is added and the archive is never finished, whichever
-        # write it was.
-        for n in range(1, 12):
+        # After one failed write no later call succeeds and the archive is never finished, whichever
+        # write it was: 3 per entry written whole, 5 per streamed entry (header, two pieces, patch).
+        for n in range(1, 25):
             with self.subTest(failing_write=n):
                 out = run("zipsticky", os.path.join(self.dir, f"z{n}.zip"), n).decode()
                 self.assertEqual(out.split(), ["failed=1", "ok_after_failure=0", "finished=0"])
@@ -1920,4 +2443,7 @@ class HostileInputTests(unittest.TestCase):
 
 if __name__ == "__main__":
     HARNESS = sys.argv.pop(1)
-    unittest.main(verbosity=2)
+    program = unittest.main(verbosity=2, exit=False)
+    if REFERENCE:
+        print(f"differential against {REFERENCE}: {DIFFERENTIAL}", file=sys.stderr)
+    sys.exit(not program.result.wasSuccessful())

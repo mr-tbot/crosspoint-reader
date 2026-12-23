@@ -6,8 +6,8 @@
 // Scope: DRM-free MOBI6 (.mobi, .azw, and the MOBI6 half of combo .azw3
 // files). Pure-KF8 books (azw3 with no MOBI6 part) and encrypted books are
 // rejected with a reason the UI can show. The output is the raw "rawml" HTML
-// stream plus image-record access; MobiToEpub turns that into an EPUB the
-// existing reader opens natively.
+// stream, one text record at a time, plus image-record access; MobiToEpub turns
+// that into an EPUB the existing reader opens natively.
 //
 // Format references: MobileRead wiki (MOBI, PalmDOC, HUFF/CDIC records).
 
@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <vector>
 
 class HalFile;
 
@@ -32,13 +31,17 @@ class MobiParser {
     Decompress,
     Oom,
     ReadFailed,  // the card returned an error
+    Cancelled,   // the progress callback asked to stop
   };
 
   explicit MobiParser(std::string path);
   ~MobiParser();
 
-  // Parses headers only (fast). Returns false and sets error() on failure.
-  bool load();
+  // Parses the headers and reads the HUFF/CDIC dictionary. Returns false and sets error() on
+  // failure. From here on, records are read in pieces with progress reported (at the percent
+  // setProgressPercent() last gave) every PROGRESS_IO_BYTES; progress must outlive the parser.
+  bool load(const ConvertProgress& progress);
+  void setProgressPercent(const int percent) { progressPercent = percent; }
 
   Error error() const { return err; }
   const char* errorString() const;
@@ -46,33 +49,49 @@ class MobiParser {
   const std::string& title() const { return bookTitle; }
   const std::string& author() const { return bookAuthor; }
 
+  // Most text one record may decompress to: the header's record size is 16-bit.
+  static constexpr uint32_t MAX_RECORD_TEXT = 1u << 16;
+
   // Decompressed size of the full HTML stream (from the PalmDOC header).
   uint32_t rawTextLength() const { return textLength; }
+  uint16_t textRecords() const { return textRecordCount; }
 
   // True when the MOBI header declares UTF-8 text (65001); false = cp1252.
   bool isUtf8() const { return textEncoding == 65001; }
 
-  // Decompresses the whole text stream into caller-supplied buffer (must be
-  // at least rawTextLength() bytes; lands in PSRAM via big-alloc malloc).
-  // Returns actual byte count (<= rawTextLength) or 0 on failure.
-  // Reports 0-30 % through progress; *cancelled is set when it asks to stop.
-  uint32_t readRawText(uint8_t* dst, uint32_t dstLen, const ConvertProgress& progress, bool* cancelled);
+  // Decompresses text record `index` (1 .. textRecords()) into dst, which holds MAX_RECORD_TEXT
+  // bytes. `at` is the text offset the record starts at (below rawTextLength()): the text stops
+  // at rawTextLength(), so the record yields at most what is left. n may be 0. False on failure,
+  // with error() saying why.
+  bool readTextRecord(uint16_t index, uint32_t at, uint8_t* dst, uint32_t& n);
+  // Stored size of a record: the bytes readTextRecord() reads.
+  uint32_t recordBytes(uint16_t index) const;
 
-  // Image records: index is the 1-based "recindex" attribute value used in
-  // MOBI HTML. Fills out with the record bytes (JPEG/PNG/GIF/BMP as stored), or leaves
-  // it empty when there is no such record or it is not an image. False on a read error.
-  uint16_t imageCount() const;
-  bool readImage(uint16_t recindex, std::vector<uint8_t>& out);
+  // Image records: index is the 1-based "recindex" attribute value used in MOBI HTML.
+  // findImage() sets len to the record's size and first to its first byte, or len to 0 when
+  // there is no such record or it is not an image (JPEG, PNG, GIF or BMP). False on a read error.
+  bool findImage(uint16_t recindex, uint32_t& len, uint8_t& first);
+  // Reads n bytes at offset `at` of the image record findImage() found.
+  bool readImagePart(uint16_t recindex, uint32_t at, uint8_t* dst, uint32_t n);
   // EXTH 201 cover offset (relative recindex), -1 if none.
   int32_t coverRecindex() const { return coverOffset; }
 
  private:
+  // Counts n bytes read. False when the progress callback asked to stop.
+  bool noteRead(uint32_t n);
+  // Errors a record read passes on as they are; others mean the record is unusable.
+  bool fatal() const { return err == Error::ReadFailed || err == Error::Oom || err == Error::Cancelled; }
   bool readRecordOffsets();
-  // Reads at most maxLen bytes of the record.
-  bool readRecord(uint16_t index, std::vector<uint8_t>& out, uint32_t maxLen = UINT32_MAX);
+  // Reads at most maxLen bytes of the record into rec (recLen bytes).
+  bool readRecord(uint16_t index, uint32_t maxLen = UINT32_MAX);
   bool parseRecord0();
   bool parseHuffCdic();
-  uint32_t trimTrailingEntries(const uint8_t* rec, uint32_t len) const;
+  // Bytes [at, at + n) of record index: from rec when it holds the whole record, else from the card.
+  bool recordPart(uint16_t index, uint32_t at, uint32_t n, uint8_t* out, bool inMemory);
+  // The record's text size once its trailing entries (extraDataFlags) are cut off its len bytes.
+  bool trimTrailingEntries(uint16_t index, uint32_t len, bool inMemory, uint32_t& payload);
+  // The image record recindex names, or 0 when there is none.
+  uint32_t imageRecord(uint16_t recindex) const;
 
   // Decompressors: return bytes written to dst, 0 on error.
   uint32_t decompressPalmDoc(const uint8_t* src, uint32_t srcLen, uint8_t* dst, uint32_t dstCap) const;
@@ -81,10 +100,17 @@ class MobiParser {
   std::string path;
   std::unique_ptr<HalFile> file;
   Error err = Error::None;
+  const ConvertProgress* progress = nullptr;  // set by load()
+  int progressPercent = 0;
+  uint32_t readSinceReport = 0;
 
   // PDB
   uint16_t numRecords = 0;
-  std::vector<uint32_t> recordOffsets;  // numRecords + 1 (file size sentinel)
+  std::unique_ptr<uint32_t[]> recordOffsets;  // numRecords + 1 (file size sentinel)
+  // The last record read; kept to be reused, as records are mostly the same size.
+  std::unique_ptr<uint8_t[]> rec;
+  uint32_t recCap = 0;
+  uint32_t recLen = 0;
 
   // PalmDOC / MOBI header
   uint16_t compression = 0;  // 1 none, 2 PalmDOC, 17480 HUFF/CDIC
@@ -103,11 +129,16 @@ class MobiParser {
   std::string bookAuthor;
 
   // HUFF/CDIC tables (built lazily when compression == 17480)
+  struct Cdic {
+    std::unique_ptr<uint8_t[]> data;  // the raw CDIC record
+    uint32_t size = 0;
+  };
   struct HuffCdic {
     uint32_t table1[256];
     uint32_t mincode[33];
     uint32_t maxcode[33];
-    std::vector<std::vector<uint8_t>> dicts;  // raw CDIC records
+    std::unique_ptr<Cdic[]> dicts;
+    uint32_t dictCount = 0;
     uint32_t codeLength = 0;
     bool ready = false;
   };

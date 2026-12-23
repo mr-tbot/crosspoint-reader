@@ -1,5 +1,6 @@
 #include "MobiToEpub.h"
 
+#include <ChunkList.h>
 #include <GrowArray.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -7,9 +8,9 @@
 #include <ZipWriter.h>
 
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <string>
-#include <vector>
 
 #include "MobiParser.h"
 
@@ -28,16 +29,18 @@ constexpr size_t MAX_ATTR_VALUE = 512;
 // Deeper nesting is flattened: each open tag costs a stack entry and a closing tag.
 constexpr size_t MAX_OPEN_TAGS = 64;
 constexpr size_t PROGRESS_STEP_BYTES = 64 * 1024;
-// Image I/O between progress reports: a short chapter can reference hundreds of large image
-// records (a comic). Each lookup also counts IMAGE_LOOKUP_COST for the seek.
-constexpr size_t IMAGE_IO_PER_REPORT = 256 * 1024;
-constexpr size_t IMAGE_LOOKUP_COST = 4096;
+// Card reads between progress reports: a short chapter can reference hundreds of large image
+// records (a comic), and a long comment or tag reads text records with no output. Each record
+// lookup also counts RECORD_LOOKUP_COST for the seek.
+constexpr size_t IO_PER_REPORT = PROGRESS_IO_BYTES;
+constexpr size_t RECORD_LOOKUP_COST = 4096;
+// Text decompressed between reports, however far the tidy pass has moved.
+constexpr size_t TEXT_PER_REPORT = 64 * 1024;
+// Image records are copied into the EPUB in pieces of this size.
+constexpr size_t IMAGE_COPY_BYTES = 8 * 1024;
 // Distinct images stored per book (as PdfToEpub): each costs a ZIP entry, a manifest
 // line and a name, and records number up to 65535. Later images are left out.
 constexpr size_t MAX_IMAGES = 2000;
-// ImgInfo slot per recindex: 0 = not looked up yet, NO_IMAGE = missing or not a raster
-// record, otherwise index + 1 into images.
-constexpr uint16_t NO_IMAGE = 0xFFFF;
 
 // ---------------------------------------------------------------------------
 // Entities: named -> Unicode codepoint. Unknown names are emitted as literal
@@ -242,10 +245,39 @@ const TagRule* findRule(const std::string& name) {
 
 bool isBlockKind(TagKind k) { return k == TagKind::Block; }
 
-struct Attr {
-  std::string name;
-  std::string value;
+static_assert(sizeof(TAG_RULES) / sizeof(TAG_RULES[0]) <= 256, "open tags are stored as uint8_t rule indices");
+
+// The name a tag is written with.
+const char* outputName(const uint8_t rule) {
+  return TAG_RULES[rule].rename ? TAG_RULES[rule].rename : TAG_RULES[rule].name;
+}
+
+// Image kinds, by the record's first byte: JPEG, PNG and GIF are stored as they are, since the
+// reader decodes all three.
+struct ImageKind {
+  const char* ext;
+  const char* media;
 };
+constexpr ImageKind IMAGE_KINDS[] = {
+    {"jpg", "image/jpeg"}, {"png", "image/png"}, {"gif", "image/gif"}, {"bmp", "image/bmp"}};
+
+uint8_t imageKind(const uint8_t first) { return first == 0x89 ? 1 : first == 'G' ? 2 : first == 'B' ? 3 : 0; }
+
+// The alignments the reader honors: the one presentational attribute kept.
+constexpr const char* ALIGNMENTS[] = {"center", "right", "left", "justify"};
+
+ConvertResult parserFailure(const MobiParser::Error e) {
+  switch (e) {
+    case MobiParser::Error::ReadFailed:
+      return ConvertResult::ReadFailed;
+    case MobiParser::Error::Oom:
+      return ConvertResult::NoMemory;
+    case MobiParser::Error::Cancelled:
+      return ConvertResult::Cancelled;
+    default:
+      return ConvertResult::Unsupported;
+  }
+}
 
 // ---------------------------------------------------------------------------
 
@@ -253,26 +285,29 @@ struct EpubBuilder {
   ZipWriter zip;
   MobiParser& mobi;
   std::string chapterBuf;
-  // First heading of each chapter, NUL-terminated one after another: thousands of chapters
-  // must not abort on OOM.
-  GrowArray<char> titleChars;
-  GrowArray<uint32_t> titleStarts;
-  std::vector<std::string> openTags;  // emitted-tag stack for auto-close
-  std::string pendingHeadingText;     // first heading text of current chapter
+  // First heading of each chapter, NUL-terminated, in chapter order.
+  ChunkList titles;
+  // Emitted-tag stack for auto-close: indices into TAG_RULES.
+  uint8_t openTags[MAX_OPEN_TAGS] = {};
+  size_t openCount = 0;
+  std::string pendingHeadingText;  // first heading text of current chapter
   bool inHeading = false;
   int chapterCount = 0;
   bool failed = false;
   ConvertResult failure = ConvertResult::WriteFailed;  // why, once failed is set
   const ConvertProgress& progress;
-  int percent = 30;  // last percent reported
-  size_t imageIoSinceReport = 0;
+  int percent = 0;  // last percent reported
+  size_t ioSinceReport = 0;
+  size_t textSinceReport = 0;
 
   EpubBuilder(MobiParser& m, const ConvertProgress& p) : mobi(m), progress(p) {}
 
   // Reports progress now: the caller's chance to cancel, yield and feed the watchdog.
   bool report(const int pct) {
     percent = pct;
-    imageIoSinceReport = 0;
+    mobi.setProgressPercent(pct);
+    ioSinceReport = 0;
+    textSinceReport = 0;
     if (progress.report(pct)) return true;
     fail(ConvertResult::Cancelled);
     return false;
@@ -283,97 +318,124 @@ struct EpubBuilder {
     failed = true;
   }
   void failZip() { fail(zip.outOfMemory() ? ConvertResult::NoMemory : ConvertResult::WriteFailed); }
-  const char* chapterTitle(const size_t i) const { return titleChars.data() + titleStarts[i]; }
 
-  // recindex -> zip-local name. Extension resolved lazily from record bytes
-  // (cached), so chapter references and manifest entries agree.
+  // recindex -> image stored in the EPUB, as images/img<recindex>.<kind's ext>.
   struct ImgInfo {
     uint16_t recindex;
-    std::string name;
-    std::string media;
+    uint8_t kind;
   };
-  std::vector<ImgInfo> images;
-  std::unique_ptr<uint16_t[]> imageSlot;  // 65536 entries, allocated at the first image
+  GrowArray<ImgInfo> images;           // in the order they were stored
+  GrowArray<uint32_t> byRecindex;      // recindex << 16 | index into images, sorted
+  std::unique_ptr<uint8_t[]> noImage;  // bit per recindex: missing, not raster or over the cap
+  std::unique_ptr<uint8_t[]> copyBuf;  // IMAGE_COPY_BYTES; with noImage, allocated at the first image
+
+  void markNoImage(const uint16_t recindex) { noImage[recindex >> 3] |= 1u << (recindex & 7); }
 
   const ImgInfo* ensureImage(uint16_t recindex) {
-    if (!imageSlot) {
-      imageSlot = makeUniqueNoThrow<uint16_t[]>(0x10000);
-      if (!imageSlot) {
+    if (!noImage) {
+      noImage = makeUniqueNoThrow<uint8_t[]>(0x10000 / 8);
+      copyBuf = makeUniqueNoThrow<uint8_t[]>(IMAGE_COPY_BYTES);
+      if (!noImage || !copyBuf) {
         LOG_ERR("MOBI", "OOM: image index");
         fail(ConvertResult::NoMemory);
         return nullptr;
       }
     }
-    const uint16_t slot = imageSlot[recindex];
-    if (slot == NO_IMAGE) return nullptr;
-    if (slot) return &images[slot - 1u];
+    if (noImage[recindex >> 3] & (1u << (recindex & 7))) return nullptr;
+    size_t lo = 0;
+    for (size_t hi = byRecindex.size(); lo < hi;) {
+      const size_t mid = (lo + hi) / 2;
+      if ((byRecindex[mid] >> 16) < recindex) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo < byRecindex.size() && (byRecindex[lo] >> 16) == recindex) return &images[byRecindex[lo] & 0xFFFF];
     if (images.size() >= MAX_IMAGES) {
       LOG_ERR("MOBI", "image cap of %u reached, image recindex %u dropped", (unsigned)MAX_IMAGES, recindex);
-      imageSlot[recindex] = NO_IMAGE;
+      markNoImage(recindex);
       return nullptr;
     }
-    std::vector<uint8_t> bytes;
-    if (!mobi.readImage(recindex, bytes)) {
+    uint32_t len = 0;
+    uint8_t first = 0;
+    if (!mobi.findImage(recindex, len, first)) {
       fail(ConvertResult::ReadFailed);
       return nullptr;
     }
-    imageIoSinceReport += bytes.size() + IMAGE_LOOKUP_COST;
-    if (imageIoSinceReport >= IMAGE_IO_PER_REPORT && !report(percent)) return nullptr;
-    if (bytes.empty()) {
+    ioSinceReport += RECORD_LOOKUP_COST;
+    if (len == 0) {
+      if (ioSinceReport >= IO_PER_REPORT && !report(percent)) return nullptr;
       LOG_ERR("MOBI", "image recindex %u unavailable (missing record or non-raster)", recindex);
-      imageSlot[recindex] = NO_IMAGE;
+      markNoImage(recindex);
       return nullptr;
     }
-    // JPEG, PNG and GIF are stored as they are; the reader decodes all three.
-    const char* ext = "jpg";
-    const char* media = "image/jpeg";
-    if (bytes[0] == 0x89) {
-      ext = "png";
-      media = "image/png";
-    } else if (bytes[0] == 'G') {
-      ext = "gif";
-      media = "image/gif";
-    } else if (bytes[0] == 'B') {
-      ext = "bmp";
-      media = "image/bmp";
-      LOG_ERR("MOBI", "image %u is BMP, which the reader does not decode", recindex);
-    }
-    char name[32];
-    snprintf(name, sizeof(name), "images/img%05u.%s", recindex, ext);
-    if (!zip.addFile((std::string("OEBPS/") + name).c_str(), bytes.data(), bytes.size())) {
+    const uint8_t kind = imageKind(first);
+    if (kind == 3) LOG_ERR("MOBI", "image %u is BMP, which the reader does not decode", recindex);
+    char name[40];
+    snprintf(name, sizeof(name), "OEBPS/images/img%05u.%s", recindex, IMAGE_KINDS[kind].ext);
+    // Copied in pieces: an image record can be a megabyte.
+    if (!zip.beginEntry(name)) {
       failZip();
       return nullptr;
     }
-    images.push_back({recindex, name, media});
-    imageSlot[recindex] = static_cast<uint16_t>(images.size());
-    return &images.back();
+    for (uint32_t at = 0; at < len;) {
+      const uint32_t n = len - at < IMAGE_COPY_BYTES ? len - at : IMAGE_COPY_BYTES;
+      if (!mobi.readImagePart(recindex, at, copyBuf.get(), n)) {
+        fail(ConvertResult::ReadFailed);
+        return nullptr;
+      }
+      if (!zip.writeEntry(copyBuf.get(), n)) {
+        failZip();
+        return nullptr;
+      }
+      at += n;
+      ioSinceReport += n;
+      if (ioSinceReport >= IO_PER_REPORT && !report(percent)) return nullptr;
+    }
+    if (!zip.endEntry()) {
+      failZip();
+      return nullptr;
+    }
+    const uint32_t index = static_cast<uint32_t>(images.size());
+    if (!images.push({recindex, kind}) || !byRecindex.push(0)) {
+      LOG_ERR("MOBI", "OOM: image list");
+      fail(ConvertResult::NoMemory);
+      return nullptr;
+    }
+    const size_t last = byRecindex.size() - 1;
+    if (lo < last) memmove(&byRecindex[lo + 1], &byRecindex[lo], (last - lo) * sizeof(uint32_t));
+    byRecindex[lo] = (uint32_t)recindex << 16 | index;
+    return &images[index];
   }
 
-  void openChapter() {
+  void addTag(const char* open, const uint8_t rule) {
+    chapterBuf += open;
+    chapterBuf += outputName(rule);
+    chapterBuf += '>';
+  }
+
+  // With reopenTags the tags open at the split are opened again, so formatting and nesting
+  // survive the cut.
+  void openChapter(const bool reopenTags = false) {
     chapterBuf.clear();
     chapterBuf +=
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
         "<html xmlns=\"http://www.w3.org/1999/xhtml\">\n<head><title>c</title></head>\n<body>\n";
     pendingHeadingText.clear();
     inHeading = false;
-    openTags.clear();
+    if (!reopenTags) openCount = 0;
+    for (size_t k = 0; k < openCount; k++) addTag("<", openTags[k]);
   }
 
-  void closeAllTags() {
-    while (!openTags.empty()) {
-      chapterBuf += "</" + openTags.back() + ">";
-      openTags.pop_back();
-    }
-  }
-
-  bool flushChapter() {
+  bool flushChapter(const bool keepTags = false) {
     if (chapterCount >= 9999) {
       // Never silently drop the tail and then cache it as a good conversion.
       LOG_ERR("MOBI", "more than 9999 chapters");
       fail(ConvertResult::Unsupported);
       return false;
     }
-    closeAllTags();
+    for (size_t k = openCount; k-- > 0;) addTag("</", openTags[k]);
     chapterBuf += "\n</body>\n</html>\n";
     char name[40];
     snprintf(name, sizeof(name), "OEBPS/chapter%04d.xhtml", chapterCount);
@@ -381,14 +443,13 @@ struct EpubBuilder {
       failZip();
       return false;
     }
-    const uint32_t start = static_cast<uint32_t>(titleChars.size());
-    if (!titleStarts.push(start) || !titleChars.append(pendingHeadingText.c_str(), pendingHeadingText.size() + 1)) {
+    if (!titles.append(pendingHeadingText.c_str(), pendingHeadingText.size() + 1)) {
       LOG_ERR("MOBI", "OOM: chapter titles");
       fail(ConvertResult::NoMemory);
       return false;
     }
     chapterCount++;
-    openChapter();
+    openChapter(keepTags);
     // Short chapters can come by the hundred within one step of the text: each is a write.
     return chapterCount % 16 != 0 || report(percent);
   }
@@ -396,98 +457,205 @@ struct EpubBuilder {
   // Chapter has real content beyond the skeleton?
   bool chapterHasContent() const { return chapterBuf.size() > 120; }
 
-  // Split mid-flow when no block boundary has appeared: close the open tags,
-  // flush, then re-open the same tags in the fresh chapter so formatting and
-  // nesting survive the cut.
-  void forceSplit() {
-    std::vector<std::string> saved = openTags;
-    flushChapter();
-    for (const auto& t : saved) {
-      chapterBuf += "<" + t + ">";
-      openTags.push_back(t);
-    }
-  }
+  // Split mid-flow when no block boundary has appeared.
+  void forceSplit() { flushChapter(true); }
 };
 
-// Parses one tag starting at html[i] == '<'. Returns index past '>'.
-size_t parseTag(const char* html, size_t len, size_t i, std::string& name, std::vector<Attr>& attrs, bool& closing,
-                bool& selfClose) {
-  name.clear();
-  attrs.clear();
-  closing = false;
-  selfClose = false;
+// The book text, decompressed one record at a time. It holds the record being read and the one
+// before it, so a tag, entity or UTF-8 sequence that crosses a record boundary reads as if the
+// text were whole. A position before both (the text after a '&' whose long run of digits ends
+// without ';') is decompressed again from the record mark() named.
+class TextWindow {
+ public:
+  TextWindow(MobiParser& m, EpubBuilder& builder) : mobi(m), b(builder) {}
+
+  // Two record buffers of MobiParser::MAX_RECORD_TEXT bytes.
+  bool init() {
+    for (Rec& r : recs) {
+      r.data = makeUniqueNoThrow<uint8_t[]>(MobiParser::MAX_RECORD_TEXT);
+      if (!r.data) return false;
+    }
+    return true;
+  }
+  void release() {
+    for (Rec& r : recs) {
+      r.data.reset();
+      r.len = 0;
+    }
+  }
+
+  // The byte at text offset p, or -1 past the end of the text or once the conversion failed.
+  int at(const uint32_t p) {
+    const uint32_t o = p - cur->start;  // wraps below the record, so one compare covers both sides
+    return o < cur->len ? cur->data[o] : slowAt(p);
+  }
+  // Offset p, which at() just returned, is the lowest any later call asks for.
+  void mark(const uint32_t p) {
+    const Rec* r = p - cur->start < cur->len ? cur : prev;
+    markIndex = r->index;
+    markStart = r->start;
+  }
+  // Text decompressed so far: all of it once at() has returned -1 without a failure.
+  uint32_t length() const { return written; }
+
+ private:
+  struct Rec {
+    std::unique_ptr<uint8_t[]> data;
+    uint32_t start = 0;
+    uint32_t len = 0;
+    uint32_t index = 0;
+  };
+
+  int slowAt(const uint32_t p) {
+    if (p - prev->start < prev->len) return prev->data[p - prev->start];
+    if (b.failed) return -1;
+    if (p < cur->start) {
+      next = markIndex;
+      written = markStart;
+      cur->start = markStart;
+      cur->len = 0;
+      prev->len = 0;
+    }
+    while (p - cur->start >= cur->len) {
+      if (!loadNext()) return -1;
+    }
+    return cur->data[p - cur->start];
+  }
+
+  // Decompresses the next record that has text into the older buffer. False at the end of the
+  // text or on a failure.
+  bool loadNext() {
+    while (next <= mobi.textRecords() && written < mobi.rawTextLength()) {
+      Rec* spare = prev;
+      const uint32_t index = next++;
+      uint32_t n = 0;
+      if (!mobi.readTextRecord(static_cast<uint16_t>(index), written, spare->data.get(), n)) {
+        LOG_ERR("MOBI", "text record %lu: %s", (unsigned long)index, mobi.errorString());
+        b.fail(parserFailure(mobi.error()));
+        return false;
+      }
+      b.ioSinceReport += mobi.recordBytes(static_cast<uint16_t>(index)) + RECORD_LOOKUP_COST;
+      b.textSinceReport += n;
+      if (n) {
+        spare->start = written;
+        spare->len = n;
+        spare->index = index;
+        written += n;
+        prev = cur;
+        cur = spare;
+      }
+      if ((b.ioSinceReport >= IO_PER_REPORT || b.textSinceReport >= TEXT_PER_REPORT) && !b.report(b.percent)) {
+        return false;
+      }
+      if (n) return true;
+    }
+    return false;
+  }
+
+  MobiParser& mobi;
+  EpubBuilder& b;
+  Rec recs[2];
+  Rec* cur = &recs[0];
+  Rec* prev = &recs[1];
+  uint32_t next = 1;     // next text record to decompress
+  uint32_t written = 0;  // text offset where it starts
+  uint32_t markIndex = 1;
+  uint32_t markStart = 0;
+};
+
+// One tag, scanned. Only the attributes the output uses are kept.
+struct TagScan {
+  std::string name;
+  std::string attrName;
+  std::string attrValue;
+  bool closing = false;
+  uint32_t recindex = 0;        // the first recindex or src attribute that is a nonzero number
+  const char* align = nullptr;  // the first align attribute with a value from ALIGNMENTS
+};
+
+void noteAttr(TagScan& tag) {
+  if (!tag.recindex && (tag.attrName == "recindex" || tag.attrName == "src")) {
+    tag.recindex = (uint32_t)strtoul(tag.attrValue.c_str(), nullptr, 10);
+  }
+  if (!tag.align && tag.attrName == "align") {
+    for (const char* a : ALIGNMENTS) {
+      if (tag.attrValue == a) tag.align = a;
+    }
+  }
+}
+
+// Scans the tag starting at the '<' at offset i. Returns the offset past its '>'.
+uint32_t parseTag(TextWindow& t, uint32_t i, TagScan& tag) {
+  tag.name.clear();
+  tag.closing = false;
+  tag.recindex = 0;
+  tag.align = nullptr;
   i++;  // past '<'
-  if (i < len && html[i] == '/') {
-    closing = true;
+  if (t.at(i) == '/') {
+    tag.closing = true;
     i++;
   }
-  while (i < len && (isalnum((unsigned char)html[i]) || html[i] == ':' || html[i] == '-')) {
-    if (name.size() < MAX_TAG_NAME) name += (char)tolower((unsigned char)html[i]);
+  int c;
+  while ((c = t.at(i)) >= 0 && (isalnum(c) || c == ':' || c == '-')) {
+    if (tag.name.size() < MAX_TAG_NAME) tag.name += (char)tolower(c);
     i++;
   }
   // Attributes
-  while (i < len && html[i] != '>') {
-    if (html[i] == '/') {
-      // '/' inside a tag: '/>' closes it, a stray '/' (e.g. "<hr / >", a URL in
-      // a comment) must still advance or the loop spins forever.
-      if (i + 1 < len && html[i + 1] == '>') selfClose = true;
+  while ((c = t.at(i)) >= 0 && c != '>') {
+    // A '/' inside a tag ("<hr / >", a URL in a comment) and spaces are skipped; the loop must
+    // always advance or it spins forever.
+    if (c == '/' || isspace(c)) {
       i++;
       continue;
     }
-    if (isspace((unsigned char)html[i])) {
-      i++;
-      continue;
-    }
-    Attr a;
-    while (i < len && html[i] != '=' && html[i] != '>' && html[i] != '/' && !isspace((unsigned char)html[i])) {
-      if (a.name.size() < MAX_ATTR_NAME) a.name += (char)tolower((unsigned char)html[i]);
+    tag.attrName.clear();
+    tag.attrValue.clear();
+    while ((c = t.at(i)) >= 0 && c != '=' && c != '>' && c != '/' && !isspace(c)) {
+      if (tag.attrName.size() < MAX_ATTR_NAME) tag.attrName += (char)tolower(c);
       i++;
     }
-    if (a.name.empty() && i < len && html[i] != '=' && html[i] != '>') {
+    if (tag.attrName.empty() && c >= 0 && c != '=' && c != '>') {
       i++;  // junk char — must advance or we spin forever
       continue;
     }
-    while (i < len && isspace((unsigned char)html[i])) i++;
-    if (i < len && html[i] == '=') {
+    while ((c = t.at(i)) >= 0 && isspace(c)) i++;
+    if (c == '=') {
       i++;
-      while (i < len && isspace((unsigned char)html[i])) i++;
-      if (i < len && (html[i] == '"' || html[i] == '\'')) {
-        const char q = html[i++];
-        // An unterminated quote would otherwise copy the rest of the book into
-        // this string; only the first MAX_ATTR_VALUE bytes are ever used.
-        while (i < len && html[i] != q) {
-          if (a.value.size() < MAX_ATTR_VALUE) a.value += html[i];
+      while ((c = t.at(i)) >= 0 && isspace(c)) i++;
+      if (c == '"' || c == '\'') {
+        const int q = c;
+        i++;
+        // An unterminated quote runs to the end of the book; only the first MAX_ATTR_VALUE
+        // bytes are kept.
+        while ((c = t.at(i)) >= 0 && c != q) {
+          if (tag.attrValue.size() < MAX_ATTR_VALUE) tag.attrValue += (char)c;
           i++;
         }
-        if (i < len) i++;
+        if (c >= 0) i++;
       } else {
-        while (i < len && html[i] != '>' && !isspace((unsigned char)html[i])) {
-          if (a.value.size() < MAX_ATTR_VALUE) a.value += html[i];
+        while ((c = t.at(i)) >= 0 && c != '>' && !isspace(c)) {
+          if (tag.attrValue.size() < MAX_ATTR_VALUE) tag.attrValue += (char)c;
           i++;
         }
       }
     }
-    if (!a.name.empty()) attrs.push_back(std::move(a));
+    if (!tag.attrName.empty()) noteAttr(tag);
   }
-  return i < len ? i + 1 : len;
+  return c >= 0 ? i + 1 : i;
 }
 
-void emitAttrValue(std::string& out, const std::string& v) {
-  for (char c : v) {
-    switch (c) {
-      case '&':
-        out += "&amp;";
-        break;
-      case '<':
-        out += "&lt;";
-        break;
-      case '"':
-        out += "&quot;";
-        break;
-      default:
-        out += c;
-    }
+// Skips the comment, doctype or processing instruction at offset i ("<!" or "<?"). Returns the
+// offset past it, or the end of the text when it never ends.
+uint32_t skipDeclaration(TextWindow& t, const uint32_t i) {
+  uint32_t j = i + 1;
+  int c;
+  if (t.at(j) == '!' && t.at(j + 1) == '-' && t.at(j + 2) == '-') {
+    // The first "-->" from the '!' on, so "<!-->" is a whole comment.
+    while ((c = t.at(j)) >= 0 && !(c == '-' && t.at(j + 1) == '-' && t.at(j + 2) == '>')) j++;
+    return c >= 0 ? j + 3 : j;
   }
+  while ((c = t.at(j)) >= 0 && c != '>') j++;
+  return c >= 0 ? j + 1 : j;
 }
 
 }  // namespace
@@ -495,116 +663,92 @@ void emitAttrValue(std::string& out, const std::string& v) {
 ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string& epubPath, const uint32_t bookId,
                                   const ConvertProgress& progress, uint32_t& chapters) {
   MobiParser mobi(mobiPath);
-  if (!mobi.load()) {
+  if (!mobi.load(progress)) {
     LOG_ERR("MOBI", "%s: %s", mobiPath.c_str(), mobi.errorString());
-    switch (mobi.error()) {
-      case MobiParser::Error::Encrypted:
-        return ConvertResult::Drm;
-      case MobiParser::Error::Oom:
-        return ConvertResult::NoMemory;
-      default:
-        return ConvertResult::Unsupported;
-    }
+    if (mobi.error() == MobiParser::Error::Encrypted) return ConvertResult::Drm;
+    // A read error while loading is a header that could not be read whole.
+    return mobi.error() == MobiParser::Error::ReadFailed ? ConvertResult::Unsupported : parserFailure(mobi.error());
   }
   LOG_INF("MOBI", "converting %s (text %lu bytes)", mobiPath.c_str(), (unsigned long)mobi.rawTextLength());
 
-  // 1) Decompress the whole HTML stream. On PSRAM boards this large block lands in PSRAM.
+  // The text is read one record at a time (TextWindow), so its length only has to be sane.
   const uint32_t rawLen = mobi.rawTextLength();
   if (rawLen == 0 || rawLen > 24u * 1024 * 1024) {
     LOG_ERR("MOBI", "book text missing or implausibly large (%lu bytes)", (unsigned long)rawLen);
     return ConvertResult::Unsupported;
   }
-  auto raw = makeUniqueNoThrow<uint8_t[]>(rawLen);
-  if (!raw) {
-    LOG_ERR("MOBI", "OOM: book text (%lu bytes)", (unsigned long)rawLen);
-    return ConvertResult::NoMemory;
-  }
-  // Container growth aborts on OOM: prove room for the chapter buffer, one image record
-  // (MobiParser caps records at 1 MB) and the package strings before starting.
-  constexpr size_t HEADROOM = 2 * 1024 * 1024;
-  if (!makeUniqueNoThrow<char[]>(HEADROOM)) {
-    LOG_ERR("MOBI", "OOM: conversion headroom (%u bytes)", (unsigned)HEADROOM);
-    return ConvertResult::NoMemory;
-  }
-  bool cancelled = false;
-  const uint32_t got = mobi.readRawText(raw.get(), rawLen, progress, &cancelled);
-  if (cancelled) return ConvertResult::Cancelled;
-  if (got == 0) {
-    LOG_ERR("MOBI", "%s", mobi.errorString());
-    if (mobi.error() == MobiParser::Error::ReadFailed) return ConvertResult::ReadFailed;
-    return mobi.error() == MobiParser::Error::Oom ? ConvertResult::NoMemory : ConvertResult::Unsupported;
-  }
 
-  // 2) Tidy + split + write EPUB.
-  EpubBuilder b(mobi, progress);
-  b.chapterBuf.reserve(CHAPTER_HARD_LIMIT + CHAPTER_SPLIT_SLACK + 8192);
+  // On the heap: with its tag stack and ZIP state it is larger than a stack frame should hold.
+  auto builder = makeUniqueNoThrow<EpubBuilder>(mobi, progress);
+  if (!builder) return ConvertResult::NoMemory;
+  EpubBuilder& b = *builder;
+  TextWindow t(mobi, b);
+  TagScan tag;
+  const std::string titleXml = metadataToXml(mobi.title(), mobi.isUtf8());
+  const std::string authorXml = metadataToXml(mobi.author(), mobi.isUtf8());
+  tag.name.reserve(MAX_TAG_NAME);
+  tag.attrName.reserve(MAX_ATTR_NAME);
+  tag.attrValue.reserve(MAX_ATTR_VALUE);
+  b.pendingHeadingText.reserve(64);
+  // Growing a std::string aborts when memory runs out. The chapter never outgrows this
+  // reservation (the split checks below), so proving the room once is enough.
+  constexpr size_t CHAPTER_RESERVE = CHAPTER_HARD_LIMIT + CHAPTER_SPLIT_SLACK + 8192;
+  if (!t.init() || !makeUniqueNoThrow<char[]>(CHAPTER_RESERVE + 1)) {
+    LOG_ERR("MOBI", "OOM: text window and chapter buffer");
+    return ConvertResult::NoMemory;
+  }
+  b.chapterBuf.reserve(CHAPTER_RESERVE);
   if (!b.zip.begin(epubPath.c_str()) || !b.zip.addEpubSkeleton()) {
     LOG_ERR("MOBI", "cannot write EPUB: %s", epubPath.c_str());
-    return ConvertResult::WriteFailed;
+    return b.zip.outOfMemory() ? ConvertResult::NoMemory : ConvertResult::WriteFailed;
   }
 
   b.openChapter();
-  const char* html = (const char*)raw.get();
-  const size_t len = got;
-  std::string tagName;
-  std::vector<Attr> attrs;
-
-  size_t i = 0;
-  size_t nextProgressAt = 0;
-  while (i < len && !b.failed) {
+  uint32_t i = 0;
+  uint32_t nextProgressAt = 0;
+  for (;;) {
+    const int c = t.at(i);
+    if (c < 0 || b.failed) break;
+    t.mark(i);
     if (i >= nextProgressAt) {
-      if (!b.report(30 + static_cast<int>(static_cast<uint64_t>(i) * 65 / len))) return ConvertResult::Cancelled;
+      if (!b.report(static_cast<int>(static_cast<uint64_t>(i) * 95 / rawLen))) break;
       nextProgressAt = i + PROGRESS_STEP_BYTES;
     }
     // Every output path passes here; one step (a tag, an entity, a closing run of open
     // tags) adds far less than the slack, so the buffer never grows past its reservation.
     if (b.chapterBuf.size() > CHAPTER_HARD_LIMIT + CHAPTER_SPLIT_SLACK) b.forceSplit();
-    const char c = html[i];
     if (c == '<') {
-      bool closing = false, selfClose = false;
-      const size_t next = parseTag(html, len, i, tagName, attrs, closing, selfClose);
       // Comments / doctype / PIs: skip entirely.
-      if (i + 1 < len && (html[i + 1] == '!' || html[i + 1] == '?')) {
-        size_t j = i + 1;
-        if (j + 2 < len && html[j] == '!' && html[j + 1] == '-' && html[j + 2] == '-') {
-          const char* end = (const char*)memmem(html + j, len - j, "-->", 3);
-          i = end ? (size_t)(end - html) + 3 : len;
-        } else {
-          while (j < len && html[j] != '>') j++;
-          i = j < len ? j + 1 : len;
-        }
+      const int n1 = t.at(i + 1);
+      if (n1 == '!' || n1 == '?') {
+        i = skipDeclaration(t, i);
         continue;
       }
-      i = next;
-      const TagRule* rule = findRule(tagName);
+      i = parseTag(t, i, tag);
+      const TagRule* rule = findRule(tag.name);
       if (!rule) continue;  // stripped tag, content flows through
+      const char* outName = outputName(static_cast<uint8_t>(rule - TAG_RULES));
 
       switch (rule->kind) {
         case TagKind::PageBreak:
           if (b.chapterHasContent()) b.flushChapter();
           break;
         case TagKind::Void:
-          if (!closing) {
+          if (!tag.closing) {
             b.chapterBuf += "<";
-            b.chapterBuf += rule->rename ? rule->rename : tagName.c_str();
+            b.chapterBuf += outName;
             b.chapterBuf += "/>";
           }
           break;
         case TagKind::Image: {
-          if (closing) break;
-          uint32_t recindex = 0;
-          for (const auto& a : attrs) {
-            if (a.name == "recindex" || a.name == "src") {
-              recindex = (uint32_t)strtoul(a.value.c_str(), nullptr, 10);
-              if (recindex) break;
-            }
-          }
-          if (recindex && recindex <= 0xFFFF) {
-            const auto* im = b.ensureImage((uint16_t)recindex);
+          if (tag.closing) break;
+          if (tag.recindex && tag.recindex <= 0xFFFF) {
+            const auto* im = b.ensureImage((uint16_t)tag.recindex);
             if (im) {
-              b.chapterBuf += "<img src=\"";
-              b.chapterBuf += im->name;
-              b.chapterBuf += "\" alt=\"\"/>";
+              char ref[64];
+              snprintf(ref, sizeof(ref), "<img src=\"images/img%05u.%s\" alt=\"\"/>", im->recindex,
+                       IMAGE_KINDS[im->kind].ext);
+              b.chapterBuf += ref;
             }
           }
           break;
@@ -614,54 +758,44 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
           break;
         case TagKind::Inline:
         case TagKind::Block: {
-          const char* outName = rule->rename ? rule->rename : tagName.c_str();
-          if (!closing) {
+          if (!tag.closing) {
             // Oversized chapter: split before opening a new block.
-            if (isBlockKind(rule->kind) && b.chapterBuf.size() > CHAPTER_SOFT_LIMIT && b.openTags.empty()) {
+            if (isBlockKind(rule->kind) && b.chapterBuf.size() > CHAPTER_SOFT_LIMIT && b.openCount == 0) {
               b.flushChapter();
             } else if (b.chapterBuf.size() > CHAPTER_HARD_LIMIT) {
               b.forceSplit();
             }
             // Auto-close a dangling <p> when a new block opens (HTML allows
             // implicit </p>, XHTML doesn't).
-            if (isBlockKind(rule->kind) && !b.openTags.empty() && b.openTags.back() == "p" &&
-                strcmp(outName, "p") != 0 && strcmp(outName, "span") != 0) {
+            if (isBlockKind(rule->kind) && b.openCount > 0 &&
+                strcmp(outputName(b.openTags[b.openCount - 1]), "p") == 0 && strcmp(outName, "p") != 0 &&
+                strcmp(outName, "span") != 0) {
               b.chapterBuf += "</p>";
-              b.openTags.pop_back();
+              b.openCount--;
             }
-            if (b.openTags.size() >= MAX_OPEN_TAGS) break;
+            if (b.openCount >= MAX_OPEN_TAGS) break;
             b.chapterBuf += "<";
             b.chapterBuf += outName;
-            // Alignment is the one presentational attr the reader honors.
-            for (const auto& a : attrs) {
-              if (a.name == "align" &&
-                  (a.value == "center" || a.value == "right" || a.value == "left" || a.value == "justify")) {
-                b.chapterBuf += " style=\"text-align:";
-                emitAttrValue(b.chapterBuf, a.value);
-                b.chapterBuf += "\"";
-                break;
-              }
+            if (tag.align) {
+              b.chapterBuf += " style=\"text-align:";
+              b.chapterBuf += tag.align;
+              b.chapterBuf += "\"";
             }
             b.chapterBuf += ">";
-            b.openTags.push_back(outName);
+            b.openTags[b.openCount++] = static_cast<uint8_t>(rule - TAG_RULES);
             if (outName[0] == 'h' && outName[1] >= '1' && outName[1] <= '6' && b.pendingHeadingText.empty()) {
               b.inHeading = true;
             }
           } else {
             // Close: unwind to the matching tag if present; ignore stray closers.
-            int found = -1;
-            for (int k = (int)b.openTags.size() - 1; k >= 0; k--) {
-              if (b.openTags[k] == outName) {
+            size_t found = b.openCount;
+            for (size_t k = b.openCount; k-- > 0;) {
+              if (strcmp(outputName(b.openTags[k]), outName) == 0) {
                 found = k;
                 break;
               }
             }
-            if (found >= 0) {
-              while ((int)b.openTags.size() > found) {
-                b.chapterBuf += "</" + b.openTags.back() + ">";
-                b.openTags.pop_back();
-              }
-            }
+            while (found < b.openCount) b.addTag("</", b.openTags[--b.openCount]);
             if (outName[0] == 'h') b.inHeading = false;
           }
           break;
@@ -675,41 +809,48 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
     // Text content
     if (c == '&') {
       // Entity
-      size_t j = i + 1;
-      if (j < len && html[j] == '#') {
+      uint32_t j = i + 1;
+      if (t.at(j) == '#') {
         j++;
         uint32_t v = 0;
-        if (j < len && (html[j] == 'x' || html[j] == 'X')) {
+        int d;
+        if ((d = t.at(j)) == 'x' || d == 'X') {
           j++;
-          while (j < len && isxdigit((unsigned char)html[j])) {
-            v = v * 16 +
-                (isdigit((unsigned char)html[j]) ? html[j] - '0' : (tolower((unsigned char)html[j]) - 'a' + 10));
+          while ((d = t.at(j)) >= 0 && isxdigit(d)) {
+            v = v * 16 + (isdigit(d) ? d - '0' : (tolower(d) - 'a' + 10));
             j++;
           }
         } else {
-          while (j < len && isdigit((unsigned char)html[j])) v = v * 10 + (html[j++] - '0');
+          while ((d = t.at(j)) >= 0 && isdigit(d)) {
+            v = v * 10 + (uint32_t)(d - '0');
+            j++;
+          }
         }
-        if (j < len && html[j] == ';') {
+        if (d == ';') {
           appendTextChar(b.chapterBuf, v ? v : 0xFFFD);
           i = j + 1;
         } else {
+          // Not a reference: the '&' is text, and what follows is read again as text.
           b.chapterBuf += "&amp;";
           i++;
         }
         if (b.inHeading && b.pendingHeadingText.size() < 64) b.pendingHeadingText += '?';
         continue;
       }
+      char entity[12];
       size_t nameLen = 0;
-      while (j + nameLen < len && nameLen < 12 && isalnum((unsigned char)html[j + nameLen])) nameLen++;
-      if (j + nameLen < len && html[j + nameLen] == ';' && nameLen > 0) {
-        const int ecp = lookupEntity(html + j, nameLen);
+      int d;
+      while (nameLen < sizeof(entity) && (d = t.at(j + nameLen)) >= 0 && isalnum(d)) entity[nameLen++] = (char)d;
+      if (nameLen > 0 && t.at(j + nameLen) == ';') {
+        const int ecp = lookupEntity(entity, nameLen);
         if (ecp >= 0) {
           appendTextChar(b.chapterBuf, (uint32_t)ecp);
           if (b.inHeading && b.pendingHeadingText.size() < 64 && ecp < 128 && ecp >= 32)
             b.pendingHeadingText += (char)ecp;
         } else {
           b.chapterBuf += "&amp;";
-          b.chapterBuf.append(html + j, nameLen + 1);
+          b.chapterBuf.append(entity, nameLen);
+          b.chapterBuf += ';';
         }
         i = j + nameLen + 1;
         continue;
@@ -728,12 +869,15 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
       // C0 controls are not allowed in XML 1.0; PalmDOC padding often leaves NULs.
     } else if (uc < 0x80) {
       appendTextChar(b.chapterBuf, uc);
-      if (b.inHeading && b.pendingHeadingText.size() < 64 && uc >= 32) b.pendingHeadingText += c;
+      if (b.inHeading && b.pendingHeadingText.size() < 64 && uc >= 32) b.pendingHeadingText += (char)uc;
     } else if (mobi.isUtf8()) {
       // Valid sequences pass through untouched; continuation bytes are never '<' or '&'.
-      const size_t n = validUtf8Length(reinterpret_cast<const uint8_t*>(html + i), len - i);
+      uint8_t seq[4];
+      size_t avail = 0;
+      for (int d; avail < sizeof(seq) && (d = t.at(i + avail)) >= 0;) seq[avail++] = (uint8_t)d;
+      const size_t n = validUtf8Length(seq, avail);
       if (n) {
-        b.chapterBuf.append(html + i, n);
+        b.chapterBuf.append(reinterpret_cast<const char*>(seq), n);
         i += n;
         continue;
       }
@@ -745,16 +889,20 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
     i++;
   }
 
+  if (!b.failed && t.length() == 0) {
+    LOG_ERR("MOBI", "no text: %s", mobi.errorString());
+    return parserFailure(mobi.error());
+  }
   if (!b.failed && (b.chapterHasContent() || b.chapterCount == 0)) b.flushChapter();
   if (b.failed) {
     LOG_ERR("MOBI", "conversion failed with %d", static_cast<int>(b.failure));
     return b.failure;
   }
-  raw.reset();  // the book text is all written; the package below needs the room
+  t.release();  // the book text is all written; the package below needs the room
   std::string().swap(b.chapterBuf);
 
-  // 3) Manifest + spine + TOC. Built in buffers of exactly their size (TextBuilder.h): with
-  // thousands of chapters each can pass a megabyte.
+  // 3) Manifest + spine + TOC, streamed into the EPUB (TextBuilder.h): with thousands of
+  // chapters each can pass a megabyte.
   // Cover metadata (EXTH 201): reference the cover image if the book has one
   // and it was extracted.
   const EpubBuilder::ImgInfo* cover = nullptr;
@@ -762,8 +910,6 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
     cover = b.ensureImage((uint16_t)mobi.coverRecindex());
     if (b.failed) return b.failure;
   }
-  const std::string titleXml = metadataToXml(mobi.title(), mobi.isUtf8());
-  const std::string authorXml = metadataToXml(mobi.author(), mobi.isUtf8());
   const auto buildOpf = [&](TextSink& opf) {
     char line[128];
     opf.add(
@@ -790,13 +936,12 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
                "<item id=\"ch%04d\" href=\"chapter%04d.xhtml\" media-type=\"application/xhtml+xml\"/>\n", c2, c2);
       opf.add(line);
     }
-    for (const auto& im : b.images) {
-      snprintf(line, sizeof(line), "<item id=\"img%05u\" href=\"", im.recindex);
+    for (size_t k = 0; k < b.images.size(); k++) {
+      const EpubBuilder::ImgInfo& im = b.images[k];
+      const ImageKind& kind = IMAGE_KINDS[im.kind];
+      snprintf(line, sizeof(line), "<item id=\"img%05u\" href=\"images/img%05u.%s\" media-type=\"%s\"/>\n", im.recindex,
+               im.recindex, kind.ext, kind.media);
       opf.add(line);
-      opf.add(im.name);
-      opf.add("\" media-type=\"");
-      opf.add(im.media);
-      opf.add("\"/>\n");
     }
     opf.add("</manifest>\n<spine toc=\"ncx\">\n");
     for (int c2 = 0; c2 < b.chapterCount; c2++) {
@@ -805,18 +950,11 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
     }
     opf.add("</spine>\n</package>\n");
   };
-  size_t opfLen = 0;
-  auto opf = buildText(buildOpf, opfLen);
-  if (!opf) {
-    LOG_ERR("MOBI", "OOM: content.opf (%u bytes)", (unsigned)opfLen);
-    return ConvertResult::NoMemory;
-  }
-  if (!b.zip.addFile("OEBPS/content.opf", (const uint8_t*)opf.get(), opfLen)) {
+  ConvertResult written = writeTextEntry(b.zip, "OEBPS/content.opf", buildOpf, progress, 95);
+  if (written != ConvertResult::Ok) {
     LOG_ERR("MOBI", "EPUB write failed: content.opf");
-    b.failZip();
-    return b.failure;
+    return written;
   }
-  opf.reset();
   if (!progress.report(97)) return ConvertResult::Cancelled;
 
   const auto buildNcx = [&](TextSink& ncx) {
@@ -825,13 +963,14 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
         "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n<head/>\n<docTitle><text>");
     ncx.add(titleXml);
     ncx.add("</text></docTitle>\n<navMap>\n");
+    ChunkList::Reader titles(b.titles);
     std::string escaped;  // one label: at most 64 bytes, five each once escaped
     for (int c2 = 0; c2 < b.chapterCount; c2++) {
       char line[96];
       snprintf(line, sizeof(line), "<navPoint id=\"n%04d\" playOrder=\"%d\"><navLabel><text>", c2, c2 + 1);
       ncx.add(line);
-      const char* label = b.chapterTitle((size_t)c2);
-      if (!*label) {
+      const char* label = reinterpret_cast<const char*>(titles.peek());
+      if (!label || !*label) {
         snprintf(line, sizeof(line), "%d", c2 + 1);  // no words, so no language
         ncx.add(line);
       } else {
@@ -839,19 +978,17 @@ ConvertResult MobiToEpub::convert(const std::string& mobiPath, const std::string
         for (const char* ch = label; *ch; ch++) appendTextChar(escaped, (uint8_t)*ch);
         ncx.add(escaped);
       }
+      if (label) titles.skip(strlen(label) + 1);
       snprintf(line, sizeof(line), "</text></navLabel><content src=\"chapter%04d.xhtml\"/></navPoint>\n", c2);
       ncx.add(line);
     }
     ncx.add("</navMap>\n</ncx>\n");
   };
-  size_t ncxLen = 0;
-  auto ncx = buildText(buildNcx, ncxLen);
-  if (!ncx) {
-    LOG_ERR("MOBI", "OOM: toc.ncx (%u bytes)", (unsigned)ncxLen);
-    return ConvertResult::NoMemory;
-  }
-  if (!b.zip.addFile("OEBPS/toc.ncx", (const uint8_t*)ncx.get(), ncxLen) || !b.zip.finish()) {
+  written = writeTextEntry(b.zip, "OEBPS/toc.ncx", buildNcx, progress, 97);
+  if (written != ConvertResult::Ok || !b.zip.finish(progress, 98)) {
     LOG_ERR("MOBI", "EPUB write failed: toc.ncx or central directory");
+    if (written != ConvertResult::Ok) return written;
+    if (b.zip.cancelled()) return ConvertResult::Cancelled;
     b.failZip();
     return b.failure;
   }
