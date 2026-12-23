@@ -1,5 +1,7 @@
+#include <JpegFrame.h>
 #include <zlib.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iterator>
@@ -247,5 +249,147 @@ TEST_F(ImageScalingTest, CmykJpegIsRefusedWithoutDrawing) {
   EXPECT_FALSE(decodeScalarJpeg("cmyk.jpg", renderer, config));
   EXPECT_EQ(frame, initialFrame());
   EXPECT_EQ(FileTest::files.count("image.pxc"), 0u);
+}
+
+// JPEG segments for the frame-header tests. The hostile counts come from a review of the
+// 4-component change: an Nf over 4 overran JPEGDEC's 4-entry component table inside open().
+Bytes segment(uint8_t marker, const Bytes& payload) {
+  Bytes out{0xff, marker, static_cast<uint8_t>((payload.size() + 2) >> 8), static_cast<uint8_t>(payload.size() + 2)};
+  out.insert(out.end(), payload.begin(), payload.end());
+  return out;
+}
+
+// Frame header of SCALING_JPEG's size (25x19) with nf components, all on table 0.
+Bytes frameHeader(int nf, int precision = 8, uint8_t marker = 0xc0) {
+  Bytes payload{static_cast<uint8_t>(precision), 0, 19, 0, 25, static_cast<uint8_t>(nf)};
+  for (int i = 0; i < nf; ++i) payload.insert(payload.end(), {static_cast<uint8_t>(i + 1), 0x11, 0});
+  return segment(marker, payload);
+}
+
+Bytes cat(std::initializer_list<Bytes> parts) {
+  Bytes out;
+  for (const auto& part : parts) out.insert(out.end(), part.begin(), part.end());
+  return out;
+}
+
+// SCALING_JPEG (gray, 25x19) with its frame header replaced by `frames`.
+Bytes scalingJpegWith(const Bytes& frames) {
+  const Bytes jpeg(std::begin(SCALING_JPEG), std::end(SCALING_JPEG));
+  const Bytes own = frameHeader(1);
+  const auto at = std::search(jpeg.begin(), jpeg.end(), own.begin(), own.end());
+  if (at == jpeg.end()) {
+    ADD_FAILURE() << "SCALING_JPEG frame header not found";
+    return {};
+  }
+  Bytes out(jpeg.begin(), at);
+  out.insert(out.end(), frames.begin(), frames.end());
+  out.insert(out.end(), at + own.size(), jpeg.end());
+  return out;
+}
+
+TEST_F(ImageScalingTest, FrameHeaderDecidesBeforeJpegdecOpensTheFile) {
+  const Bytes exif{'E', 'x', 'i', 'f', 0, 0};
+  const struct {
+    const char* name;
+    Bytes frames;
+    bool shown;
+  } cases[] = {
+      {"gray", frameHeader(1), true},
+      {"4 components of 2 bits (8 bits per pixel)", frameHeader(4, 2), false},
+      {"4 components of 6 bits (24 bits per pixel)", frameHeader(4, 6), false},
+      {"2 components", frameHeader(2), false},
+      {"33 components", frameHeader(33), false},
+      {"35 components", frameHeader(35), false},
+      {"255 components", frameHeader(255), false},
+      {"gray, then 4 components of 2 bits", cat({frameHeader(1), frameHeader(4, 2)}), false},
+      {"4 components, then gray", cat({frameHeader(4), frameHeader(1)}), true},
+      {"33 components, then gray", cat({frameHeader(33), frameHeader(1)}), false},
+      {"33 components inside an APP1, then gray", cat({segment(0xe1, cat({exif, frameHeader(33)})), frameHeader(1)}),
+       true},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    FileTest::files["frame.jpg"] = scalingJpegWith(c.frames);
+    FileTest::files.erase(config.cachePath);
+    resetFrame();
+    ImageDimensions dims{};
+    EXPECT_EQ(JpegToFramebufferConverter::getDimensionsStatic("frame.jpg", dims), c.shown);
+    if (c.shown) {
+      EXPECT_EQ(dims.width, WIDTH);
+      EXPECT_EQ(dims.height, HEIGHT);
+      continue;
+    }
+    JpegToFramebufferConverter jpg;
+    EXPECT_FALSE(jpg.decodeToFramebuffer("frame.jpg", renderer, config));
+    EXPECT_FALSE(decodeScalarJpeg("frame.jpg", renderer, config));
+    EXPECT_EQ(frame, initialFrame());
+    EXPECT_EQ(FileTest::files.count(config.cachePath), 0u);
+  }
+}
+
+TEST(JpegFrameTest, ReadsTheLastFrameHeaderAndRefusesWhatJpegdecWouldReadOtherwise) {
+  const Bytes soi{0xff, 0xd8}, eoi{0xff, 0xd9}, sos = segment(0xda, {1, 1, 0, 0, 0x3f, 0});
+  const Bytes app0 = segment(0xe0, {'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0});
+  const auto jpeg = [&](std::initializer_list<Bytes> parts) { return cat({soi, cat(parts), sos}); };
+  Bytes dqt8 = segment(0xdb, Bytes(65, 1)), dqt16 = segment(0xdb, Bytes(129, 1)), dqtLong = segment(0xdb, Bytes(66, 1));
+  dqt8[4] = 0x00;
+  dqt16[4] = 0x10;  // 16-bit table
+  dqtLong[4] = 0x00;
+  const struct {
+    const char* name;
+    Bytes bytes;
+    int expected;
+  } cases[] = {
+      {"gray", jpeg({app0, frameHeader(1)}), 1},
+      {"YCbCr", jpeg({app0, frameHeader(3)}), 3},
+      {"CMYK", jpeg({app0, frameHeader(4)}), 4},
+      {"no frame header", cat({soi, app0, eoi}), JpegFrame::NO_FRAME},
+      {"scan before the frame header", cat({soi, sos, frameHeader(4)}), JpegFrame::NO_FRAME},
+      {"frame header, then EOI", cat({soi, frameHeader(3), eoi}), 3},
+      {"data after an early EOI", cat({soi, frameHeader(3), eoi, Bytes{0, 4}, frameHeader(33), sos}),
+       JpegFrame::MALFORMED},
+      {"YCbCr, then CMYK", jpeg({frameHeader(3), frameHeader(4)}), 4},
+      {"CMYK, then YCbCr", jpeg({frameHeader(4), frameHeader(3)}), 3},
+      {"no components", jpeg({frameHeader(0)}), JpegFrame::MALFORMED},
+      {"2 components", jpeg({frameHeader(2)}), 2},
+      {"5 components", jpeg({frameHeader(5)}), JpegFrame::MALFORMED},
+      {"255 components", jpeg({frameHeader(255)}), JpegFrame::MALFORMED},
+      {"255 components, then YCbCr", jpeg({frameHeader(255), frameHeader(3)}), JpegFrame::MALFORMED},
+      {"length 8 with 4 components", jpeg({Bytes{0xff, 0xc0, 0, 8, 8, 0, 19, 0, 25, 4}}), JpegFrame::MALFORMED},
+      {"length one past 3 components",
+       jpeg({segment(0xc0, {8, 0, 19, 0, 25, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 0})}), JpegFrame::MALFORMED},
+      {"APP1 hides 4 components", jpeg({segment(0xe1, frameHeader(4)), frameHeader(3)}), 3},
+      {"DHT, JPG and DAC are not frame headers",
+       jpeg({segment(0xc4, Bytes(17, 0)), segment(0xc8, Bytes(15, 4)), segment(0xcc, Bytes(15, 4)), frameHeader(3)}),
+       3},
+      {"8-bit and 16-bit DQT", jpeg({dqt8, dqt16, frameHeader(3)}), 3},
+      {"DQT one byte longer than its table", jpeg({dqtLong, frameHeader(3)}), JpegFrame::MALFORMED},
+      {"APP0 length 0", jpeg({Bytes{0xff, 0xe0, 0, 0}, frameHeader(4)}), JpegFrame::MALFORMED},
+      {"APP0 length 1", jpeg({Bytes{0xff, 0xe0, 0, 1}, frameHeader(4)}), JpegFrame::MALFORMED},
+      {"APP0 past the end", cat({soi, Bytes{0xff, 0xe0, 0xff, 0xff, 'J', 'F'}}), JpegFrame::NO_FRAME},
+      {"fill bytes", jpeg({Bytes{0xff, 0xff}, frameHeader(4)}), JpegFrame::MALFORMED},
+      {"stray byte", jpeg({app0, Bytes{0}, frameHeader(4)}), JpegFrame::MALFORMED},
+      {"RST0", jpeg({Bytes{0xff, 0xd0}, frameHeader(4)}), JpegFrame::MALFORMED},
+      {"TEM", jpeg({Bytes{0xff, 0x01}, frameHeader(4)}), JpegFrame::MALFORMED},
+      {"no SOI", cat({frameHeader(3), sos}), JpegFrame::MALFORMED},
+      {"empty", {}, JpegFrame::MALFORMED},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    EXPECT_EQ(JpegFrame::fromMemory(c.bytes.data(), c.bytes.size()), c.expected);
+  }
+  // Every frame header kind counts; C4, C8 and CC are no frame headers (above).
+  for (const uint8_t marker : {0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf}) {
+    SCOPED_TRACE(static_cast<int>(marker));
+    const Bytes bytes = jpeg({frameHeader(3), frameHeader(4, 8, marker)});
+    EXPECT_EQ(JpegFrame::fromMemory(bytes.data(), bytes.size()), 4);
+  }
+  // A frame header cut anywhere is malformed; a cut before its marker leaves no frame header.
+  const Bytes whole = cat({soi, frameHeader(4)});
+  for (size_t n = 2; n <= whole.size(); ++n) {
+    SCOPED_TRACE(n);
+    const int expected = n <= 3 ? JpegFrame::NO_FRAME : n == whole.size() ? 4 : JpegFrame::MALFORMED;
+    EXPECT_EQ(JpegFrame::fromMemory(whole.data(), n), expected);
+  }
 }
 }  // namespace

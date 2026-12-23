@@ -3,6 +3,7 @@
 #include <HalDisplay.h>
 #include <HalStorage.h>
 #include <JPEGDEC.h>
+#include <JpegFrame.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <freertos/FreeRTOS.h>
@@ -256,6 +257,14 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
     return false;
   }
 
+  // 1 (gray) or 3 (YCbCr) components only, read before JPEGDEC sees the file: it draws
+  // CMYK and YCCK as garbage, and more than 4 components corrupt its memory in open().
+  const int comps = JpegFrame::fromFile(jpegFile);
+  if (comps != 1 && comps != 3) {
+    LOG_ERR("JPG", "Unsupported JPEG (%d components, CMYK or YCCK?)", comps);
+    return false;
+  }
+
   int rc = jpeg->open("", bmpJpegOpen, bmpJpegClose, bmpJpegRead, bmpJpegSeek, bmpDrawCallback);
   if (rc != 1) {
     LOG_ERR("JPG", "JPEG open failed (err=%d)", jpeg->getLastError());
@@ -264,9 +273,9 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
 
   const ScopedCleanup cleanup{[&jpeg]() { jpeg->close(); }};
 
-  // 1 (gray) or 3 (YCbCr) components only: JPEGDEC draws CMYK and YCCK as garbage.
+  // getBpp() is bits x components: also refuses other than 8-bit samples.
   if (jpeg->getBpp() != 8 && jpeg->getBpp() != 24) {
-    LOG_ERR("JPG", "Unsupported JPEG (%d bits per pixel, CMYK or YCCK?)", jpeg->getBpp());
+    LOG_ERR("JPG", "Unsupported JPEG (%d bits per pixel)", jpeg->getBpp());
     return false;
   }
 

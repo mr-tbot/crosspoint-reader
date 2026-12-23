@@ -37,6 +37,7 @@ set(image_test_includes
   ${REPO_ROOT}/lib/GfxRenderer
   ${REPO_ROOT}/lib/GifSupport
   ${REPO_ROOT}/lib/ImageOps/include
+  ${REPO_ROOT}/lib/JpegFrame
   ${REPO_ROOT}/lib/Serialization
   ${REPO_ROOT}/test/bmp_stream_writer/stubs)
 

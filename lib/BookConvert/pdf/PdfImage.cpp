@@ -1,5 +1,6 @@
 #include "PdfImage.h"
 
+#include <JpegFrame.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <PngWriter.h>
@@ -185,34 +186,6 @@ int collectFilters(PdfDoc& doc, const PdfObj& img, std::string names[4]) {
 
 bool isDct(const std::string& n) { return n == "DCTDecode" || n == "DCT"; }
 
-// Component count from the JPEG's SOFn frame header, 0 when no frame header comes
-// before the scan. The reader's decoder handles 1 (gray) and 3 (YCbCr); 4 is CMYK
-// or YCCK (Adobe APP14), which it would draw as garbage.
-int jpegComponents(const uint8_t* p, const size_t n) {
-  size_t i = 2;  // past SOI
-  while (i + 4 <= n) {
-    if (p[i] != 0xFF) return 0;
-    const uint8_t m = p[i + 1];
-    if (m == 0xFF) {  // fill byte before a marker
-      i++;
-      continue;
-    }
-    if (m == 0x01 || (m >= 0xD0 && m <= 0xD8)) {  // TEM, RSTn, SOI: no length field
-      i += 2;
-      continue;
-    }
-    if (m == 0xD9 || m == 0xDA) return 0;  // EOI or SOS before any SOF
-    const size_t len = ((size_t)p[i + 2] << 8) | p[i + 3];
-    if (len < 2) return 0;
-    // SOFn; C4 (DHT), C8 (JPG) and CC (DAC) share the range but are not frame headers.
-    if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
-      return len >= 8 && i + 9 < n ? p[i + 9] : 0;
-    }
-    i += 2 + len;
-  }
-  return 0;
-}
-
 }  // namespace
 
 void resetSkipLog() { memset(skipLogged, 0, sizeof(skipLogged)); }
@@ -254,9 +227,11 @@ bool decode(PdfDoc& doc, const PdfObj& img, const PdfObj* res, Decoded& out) {
       out.jpeg.clear();
       return false;
     }
-    const int comps = jpegComponents(out.jpeg.data(), out.jpeg.size());
-    if (comps != 0 && comps != 1 && comps != 3) {
-      logOnce(Skip::JpegComponents, "JPEG with other than 1 or 3 components (CMYK, YCCK) not supported, skipped");
+    // The reader's rule (JpegFrame.h), except that a JPEG with no frame header passes.
+    const int comps = JpegFrame::fromMemory(out.jpeg.data(), out.jpeg.size());
+    if (comps != JpegFrame::NO_FRAME && comps != 1 && comps != 3) {
+      logOnce(Skip::JpegComponents,
+              "JPEG with other than 1 or 3 components (CMYK, YCCK) or a malformed frame header not supported, skipped");
       out.jpeg.clear();
       return false;
     }

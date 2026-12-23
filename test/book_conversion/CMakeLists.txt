@@ -27,6 +27,7 @@ target_include_directories(BookConversionHarness PRIVATE
   ${REPO_ROOT}/test/fs_helpers/stubs
   ${REPO_ROOT}/test/zip_file/stubs
   ${REPO_ROOT}/lib/BookConvert
+  ${REPO_ROOT}/lib/JpegFrame
   ${REPO_ROOT}/lib/FsHelpers
   ${REPO_ROOT}/lib/Utf8
   ${REPO_ROOT}/lib/ZipFile

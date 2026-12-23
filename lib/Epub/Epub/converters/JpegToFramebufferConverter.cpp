@@ -5,6 +5,7 @@
 #include <HalStorage.h>
 #include <ImageOpsConfig.h>
 #include <JPEGDEC.h>
+#include <JpegFrame.h>
 #include <Logging.h>
 #include <Memory.h>
 
@@ -176,12 +177,24 @@ int32_t jpegSeek(JPEGFILE* pFile, int32_t pos) {
 constexpr size_t JPEG_DECODER_APPROX_SIZE = 20 * 1024;
 constexpr size_t MIN_FREE_HEAP_FOR_JPEG = JPEG_DECODER_APPROX_SIZE + 16 * 1024;
 
-// JPEGDEC opens a 4-component (CMYK or YCCK) JPEG but decodes it as garbage: it
-// handles 1 (gray) and 3 (YCbCr) components only. getBpp() is bits x components.
-bool hasSupportedComponents(JPEGDEC& jpeg, const std::string& imagePath) {
+// JPEGDEC handles 1 (gray) and 3 (YCbCr) components only: it draws CMYK and YCCK
+// as garbage, and a frame header with more than 4 components corrupts its memory
+// inside open(). So the frame header is read before JPEGDEC sees the file.
+bool hasSupportedComponents(const std::string& imagePath) {
+  HalFile f;
+  if (!Storage.openFileForRead("JPG", imagePath, f)) return false;
+  const int comps = JpegFrame::fromFile(f);
+  if (comps == 1 || comps == 3) return true;
+  LOG_ERR("JPG", "Unsupported JPEG (%d components, CMYK or YCCK?): %s", comps, imagePath.c_str());
+  return false;
+}
+
+// After open(): getBpp() is bits x components, so this also refuses other than 8-bit
+// samples and a frame header kind JPEGDEC does not parse.
+bool hasSupportedDepth(JPEGDEC& jpeg, const std::string& imagePath) {
   const int bpp = jpeg.getBpp();
   if (bpp == 8 || bpp == 24) return true;
-  LOG_ERR("JPG", "Unsupported JPEG (%d bits per pixel, CMYK or YCCK?): %s", bpp, imagePath.c_str());
+  LOG_ERR("JPG", "Unsupported JPEG (%d bits per pixel): %s", bpp, imagePath.c_str());
   return false;
 }
 
@@ -513,13 +526,14 @@ bool JpegToFramebufferConverter::getDimensionsStatic(const std::string& imagePat
     return false;
   }
 
+  if (!hasSupportedComponents(imagePath)) return false;
   int rc = jpeg->open(imagePath.c_str(), jpegOpen, jpegClose, jpegRead, jpegSeek, nullptr);
   const ScopedCleanup cleanup{[&jpeg]() { jpeg->close(); }};
   if (rc != 1) {
     LOG_ERR("JPG", "Failed to open JPEG for dimensions (err=%d): %s", jpeg->getLastError(), imagePath.c_str());
     return false;
   }
-  if (!hasSupportedComponents(*jpeg, imagePath)) return false;
+  if (!hasSupportedDepth(*jpeg, imagePath)) return false;
 
   const int width = jpeg->getWidth();
   const int height = jpeg->getHeight();
@@ -558,13 +572,14 @@ bool JpegToFramebufferConverter::decodeToFramebuffer(const std::string& imagePat
   ctx.screenWidth = renderer.getScreenWidth();
   ctx.screenHeight = renderer.getScreenHeight();
 
+  if (!hasSupportedComponents(imagePath)) return false;
   int rc = jpeg->open(imagePath.c_str(), jpegOpen, jpegClose, jpegRead, jpegSeek, jpegDrawCallback);
   const ScopedCleanup cleanup{[&jpeg]() { jpeg->close(); }};
   if (rc != 1) {
     LOG_ERR("JPG", "Failed to open JPEG (err=%d): %s", jpeg->getLastError(), imagePath.c_str());
     return false;
   }
-  if (!hasSupportedComponents(*jpeg, imagePath)) return false;
+  if (!hasSupportedDepth(*jpeg, imagePath)) return false;
 
   ImageDimensions sourceDimensions;
   if (!validateAndStoreDimensions(jpeg->getWidth(), jpeg->getHeight(), sourceDimensions, "JPEG")) return false;

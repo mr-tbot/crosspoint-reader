@@ -1861,6 +1861,36 @@ class PdfTests(unittest.TestCase):
         self.assertEqual(list(imgs.values()), [ycc])
         self.assertEqual(" ".join(texts).split(), " ".join(sum(self.PAGES[:2], [])).split())
 
+    def test_jpeg_frame_headers_follow_the_readers_rule(self):
+        # The reader's rule (lib/JpegFrame): the LAST frame header counts, only 1 or 3 components pass, and a frame
+        # header cut short or a walk that JPEGDEC could read differently is left out. No frame header passes.
+        def seg(marker, payload):
+            return b"\xff" + bytes([marker]) + struct.pack(">H", 2 + len(payload)) + payload
+
+        def sof(components, marker=0xC0):
+            return seg(marker, b"\x08\x00\x08\x00\x08" + bytes([components]) + b"".join(
+                bytes([i + 1, 0x11, 0]) for i in range(components)))
+        soi, sos, eoi = b"\xff\xd8", seg(0xDA, b"\x01\x01\x00\x00\x3f\x00"), b"\xff\xd9"
+        kept = {"gray": soi + sof(1) + sos, "ycc": soi + sof(3) + sos, "cmyk_then_ycc": soi + sof(4) + sof(3) + sos,
+                "app1_hides_cmyk": soi + seg(0xE1, b"Exif\x00\x00" + sof(4)) + sof(3) + sos,
+                "no_frame": soi + seg(0xE0, b"JFIF\x00") + eoi, "sof2_ycc": soi + sof(3, 0xC2) + sos}
+        left_out = {"ycc_then_cmyk": soi + sof(3) + sof(4) + sos, "nf0": soi + sof(0) + sos, "nf2": soi + sof(2) + sos,
+                    "nf33": soi + sof(33) + sos, "nf255": soi + sof(255) + sos, "cut_short": soi + sof(4)[:7],
+                    "sof5_cmyk": soi + sof(3) + sof(4, 0xC5) + sos,
+                    "len_8_nf4": soi + b"\xff\xc0\x00\x08\x08\x00\x08\x00\x08\x04" + sos,
+                    "stray_byte": soi + b"\x00" + sof(4) + sos, "after_eoi": soi + sof(3) + eoi + sof(33) + sos}
+        dct = b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 " \
+              b"/Filter /DCTDecode"
+        every = list(kept.items()) + list(left_out.items())
+        images = {0: [(f"Im{i}", dct, data) for i, (_, data) in enumerate(every)]}
+        src = self.write("frames.pdf", build_pdf(self.PAGES[:1], images=images))
+        cache = os.path.join(self.dir, "cache")
+        self.assertEqual(convert(src, cache)["result"], "Ok")
+        _, texts, _, imgs = check_epub(self, os.path.join(cache, "converted.epub"))
+        stored = [name for name, data in every if data in imgs.values()]
+        self.assertEqual(stored, list(kept))
+        self.assertEqual(" ".join(texts).split(), " ".join(self.PAGES[0]).split())
+
     def test_left_out_images_never_stop_later_ones(self):
         # More unsupported JPEGs than the converter remembers (64), then a supported JPEG and a gray image: both
         # must still be stored, and every left-out image counted.
