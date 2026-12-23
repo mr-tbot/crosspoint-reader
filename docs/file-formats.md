@@ -122,6 +122,53 @@ leaves no `converted.epub` and no tag, so the next open converts again; what is
 converted never depends on the free memory, only on the source file and the
 converter version.
 
+### Conversion memory
+
+A MOBI conversion holds the text a record or two at a time, so its memory does
+not depend on the length of the book. Each text record (PalmDOC, HUFF/CDIC
+or uncompressed; records decode independently) is decompressed when the tidy
+pass reaches it, into a window that keeps that record and the one before it: a
+tag, entity or UTF-8 sequence cut by a record boundary reads as if the text were
+whole. The pass only moves forward. Its one step back (a `&#` whose digits end
+without `;` is text, read again from after the `&`) decompresses again from the
+record where the step started. A chapter is written to the EPUB as soon as it is
+complete; image records are copied into it in 8 KB pieces; `content.opf` and
+`toc.ncx` are written in 4 KB pieces. These streamed entries go out with a zero
+CRC and size in their local header, which is filled in when the entry ends, so
+the archive is the same as one written from whole buffers (no data descriptor).
+The converter keeps no table of text offsets: links (`filepos`) are dropped, and
+the table of contents is the first heading of each chapter.
+
+| Memory | Size |
+| --- | --- |
+| Text window | 2 x 64 KB (a record decodes to at most 64 KB) |
+| Chapter buffer | 344 KB (hard limit 320 KB, 16 KB slack, 8 KB margin) |
+| Record buffer | the largest text record, at most 128 KB: a larger PalmDOC or plain record is read only as far as its decoder can use (two bytes per byte of text), its trailing entries from the card; HUFF/CDIC records whole, up to 1 MB |
+| PDB record table | 4 bytes per record (at most 256 KB) |
+| Chapter titles | the first heading, up to 64 bytes, per chapter (at most 9,999 chapters) |
+| ZIP entry list | 13 bytes plus the name per entry (chapters, images, package files) |
+| Images | 8 KB copy buffer, 8 KB bitmap of missing records, 8 bytes per stored image (at most 2,000) |
+| HUFF/CDIC dictionary | as stored in the book, at most 2 MB in total |
+
+Every table at its bound at once (65,535 PDB records, 9,999 chapters with
+64-byte headings, 2,000 images and a 128 KB text record) needs under 2 MB; a
+HUFF/CDIC book adds its dictionary and its largest record. Real books need
+about 0.5 MB (a Bible with 7.6 MB of text and 36 images: 524 KB). The host tests run every MOBI
+conversion under a 2 MB heap. The 24 MB limit on the text length in the MOBI
+header no longer bounds memory; it remains as a sanity check that bounds the
+work a corrupt header can ask for.
+
+Progress, the converter's chance to cancel and feed the watchdog, is reported
+at least every 256 KB read from the card (`PROGRESS_IO_BYTES`): records are read
+in pieces of that size, from the header and dictionary on, and the package
+files and the ZIP central directory report as they are written. The host tests
+check every MOBI conversion for at most 768 KB of card reads and writes between
+two reports: 256 KB read, what it writes, and one chapter.
+
+A PDF conversion works one page at a time: its memory is bounded per page,
+stream and image (`PdfDoc::MAX_DECODED`, the image caps), plus 8 bytes per
+cross-reference entry; `content.opf` and `toc.ncx` are streamed as for MOBI.
+
 While a kept position waits for its new conversion it is also stored beside the
 folder, in `<folder>.progress`: a tag (identity of the source, chapter count of
 the EPUB the position was taken in) followed by the `progress.bin` bytes. The

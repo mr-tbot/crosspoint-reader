@@ -2,12 +2,12 @@
 // under AddressSanitizer. Every command exits 0 after a clean run, whatever the conversion
 // result; a crash or sanitizer report is the only non-zero exit.
 #include <BookConvert.h>
-#include <chrono>
 #include <HalStorage.h>
 #include <ZipFile.h>
 #include <ZipWriter.h>
 #include <malloc.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,12 +24,16 @@
 namespace {
 size_t heapLive = 0;
 size_t heapPeak = 0;
+// Nothrow allocations so far, and the one to refuse (failalloc=N), as an allocator out of room would.
+int64_t nothrowCalls = 0;
+int64_t failNothrowAt = -1;
 size_t heapBudget() {
   static const size_t budget =
       std::getenv("BOOKCONV_HEAP_BUDGET") ? std::strtoull(std::getenv("BOOKCONV_HEAP_BUDGET"), nullptr, 10) : SIZE_MAX;
   return budget;
 }
 void* heapAlloc(const size_t n, const bool nothrow) {
+  if (nothrow && ++nothrowCalls == failNothrowAt) return nullptr;
   if (heapLive > heapBudget() || n > heapBudget() - heapLive) {
     if (nothrow) return nullptr;
     std::fprintf(stderr, "DEVICE-ABORT: unchecked allocation of %zu bytes with %zu live\n", n, heapLive);
@@ -104,11 +108,17 @@ struct ProgressLog {
   // watchdog and the Back key wait through on the device, scaled by its slower CPU and card.
   std::chrono::steady_clock::time_point lastAt = std::chrono::steady_clock::now();
   double maxGapMs = 0;
+  // The same in card I/O (bytes read and written), which does not depend on the host's speed.
+  int64_t lastIo = 0;
+  int64_t maxIoGap = 0;
   void mark() {
     const auto now = std::chrono::steady_clock::now();
     const double gap = std::chrono::duration<double, std::milli>(now - lastAt).count();
     if (gap > maxGapMs) maxGapMs = gap;
     lastAt = now;
+    const int64_t io = HalFile::readBytes + HalFile::writeBytes;
+    if (io - lastIo > maxIoGap) maxIoGap = io - lastIo;
+    lastIo = io;
   }
 };
 
@@ -121,9 +131,9 @@ bool onProgress(void* ctx, const int percent) {
   return percent < log->cancelAt;
 }
 
-// Options after the paths: cancel=PERCENT, diskfull=BYTES (the card fills up), failread=N and
-// failwrite=N (that one call fails), failopen=TEXT and failrename=TEXT (opening for write, or
-// renaming to, a path containing TEXT fails).
+// Options after the paths: cancel=PERCENT, diskfull=BYTES (the card fills up), failread=N,
+// failwrite=N and failalloc=N (that one read, write or nothrow allocation fails), failopen=TEXT
+// and failrename=TEXT (opening for write, or renaming to, a path containing TEXT fails).
 int convert(const std::string& src, const std::string& cacheDir, const std::string& epub, const int argc, char** argv) {
   ProgressLog log;
   for (int i = 0; i < argc; i++) {
@@ -139,6 +149,8 @@ int convert(const std::string& src, const std::string& cacheDir, const std::stri
       HalFile::failReadAt = std::atoll(value.c_str());
     } else if (key == "failwrite") {
       HalFile::failWriteAt = std::atoll(value.c_str());
+    } else if (key == "failalloc") {
+      failNothrowAt = std::atoll(value.c_str());
     } else if (key == "failopen") {
       Storage.failWritesContaining = value;
     } else if (key == "failrename") {
@@ -153,9 +165,10 @@ int convert(const std::string& src, const std::string& cacheDir, const std::stri
   log.mark();
   std::printf(
       "result=%s progress_calls=%d last=%d monotonic=%d reads=%lld read_bytes=%lld writes=%lld peak=%zu "
-      "max_gap_ms=%.0f\n",
+      "max_gap_ms=%.0f max_io_gap=%lld allocs=%lld\n",
       resultName(r), log.calls, log.last, log.monotonic ? 1 : 0, static_cast<long long>(HalFile::readCalls),
-      static_cast<long long>(HalFile::readBytes), static_cast<long long>(HalFile::writeCalls), heapPeak, log.maxGapMs);
+      static_cast<long long>(HalFile::readBytes), static_cast<long long>(HalFile::writeCalls), heapPeak, log.maxGapMs,
+      static_cast<long long>(log.maxIoGap), static_cast<long long>(nothrowCalls));
   return 0;
 }
 
@@ -172,8 +185,8 @@ int readZip(const char* epub, const char* entry) {
   return 0;
 }
 
-// Writes six small entries with write call failAt failing. A failed write is sticky: no
-// later entry may be added and the archive must not be finished.
+// Writes six small entries, every other one streamed in two pieces, with write call failAt
+// failing. A failed write is sticky: no later call may succeed and the archive must not be finished.
 int zipSticky(const char* path, const int failAt) {
   HalFile::failWriteAt = failAt;
   ZipWriter zip;
@@ -181,13 +194,23 @@ int zipSticky(const char* path, const int failAt) {
   const uint8_t data[4] = {1, 2, 3, 4};
   bool failed = false;
   int okAfterFailure = 0;
-  for (int i = 0; i < 6; i++) {
-    char name[16];
-    std::snprintf(name, sizeof(name), "f%d", i);
-    if (!zip.addFile(name, data, sizeof(data))) {
+  const auto call = [&](const bool ok) {
+    if (!ok) {
       failed = true;
     } else if (failed) {
       okAfterFailure++;
+    }
+  };
+  for (int i = 0; i < 6; i++) {
+    char name[16];
+    std::snprintf(name, sizeof(name), "f%d", i);
+    if (i % 2 == 0) {
+      call(zip.addFile(name, data, sizeof(data)));
+    } else {
+      call(zip.beginEntry(name));
+      call(zip.writeEntry(data, 2));
+      call(zip.writeEntry(data + 2, 2));
+      call(zip.endEntry());
     }
   }
   const bool finished = zip.finish();

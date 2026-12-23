@@ -150,7 +150,7 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
   auto zip = makeUniqueNoThrow<ZipWriter>();
   if (!zip || !zip->begin(epubPath.c_str()) || !zip->addEpubSkeleton()) {
     LOG_ERR("PDF", "cannot write EPUB: %s", epubPath.c_str());
-    return ConvertResult::WriteFailed;
+    return !zip || zip->outOfMemory() ? ConvertResult::NoMemory : ConvertResult::WriteFailed;
   }
   const auto zipFailure = [&zip] { return zip->outOfMemory() ? ConvertResult::NoMemory : ConvertResult::WriteFailed; };
 
@@ -239,7 +239,7 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
     }
   }
   if (doc.failure() != ConvertResult::Ok) return doc.failure();
-  // Manifest + spine, and the TOC: built in buffers of exactly their size (TextBuilder.h).
+  // Manifest + spine, and the TOC: streamed into the EPUB (TextBuilder.h).
   std::string titleXml, authorXml;
   xmlEscapeInto(titleXml, title);
   xmlEscapeInto(authorXml, author);
@@ -277,19 +277,12 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
     }
     opf.add("</spine>\n</package>\n");
   };
-  size_t opfLen = 0;
-  auto opf = buildText(buildOpf, opfLen);
-  if (!opf) {
-    LOG_ERR("PDF", "OOM: content.opf (%u bytes)", (unsigned)opfLen);
-    return ConvertResult::NoMemory;
-  }
-  if (!zip->addFile("OEBPS/content.opf", (const uint8_t*)opf.get(), opfLen)) {
+  ConvertResult written = writeTextEntry(*zip, "OEBPS/content.opf", buildOpf, progress, 95);
+  if (written != ConvertResult::Ok) {
     LOG_ERR("PDF", "EPUB write failed: content.opf");
-    return zipFailure();
+    return written;
   }
   if (!progress.report(97)) return ConvertResult::Cancelled;
-
-  opf.reset();
 
   // TOC: one entry per chapter, labeled with its page range (no words, so no language).
   const auto buildNcx = [&](TextSink& ncx) {
@@ -314,15 +307,11 @@ ConvertResult PdfToEpub::convert(const std::string& pdfPath, const std::string& 
     }
     ncx.add("</navMap>\n</ncx>\n");
   };
-  size_t ncxLen = 0;
-  auto ncx = buildText(buildNcx, ncxLen);
-  if (!ncx) {
-    LOG_ERR("PDF", "OOM: toc.ncx (%u bytes)", (unsigned)ncxLen);
-    return ConvertResult::NoMemory;
-  }
-  if (!zip->addFile("OEBPS/toc.ncx", (const uint8_t*)ncx.get(), ncxLen) || !zip->finish()) {
+  written = writeTextEntry(*zip, "OEBPS/toc.ncx", buildNcx, progress, 97);
+  if (written != ConvertResult::Ok || !zip->finish(progress, 98)) {
     LOG_ERR("PDF", "EPUB write failed: toc.ncx or central directory");
-    return zipFailure();
+    if (written != ConvertResult::Ok) return written;
+    return zip->cancelled() ? ConvertResult::Cancelled : zipFailure();
   }
   LOG_INF("PDF", "converted: %u pages -> %u chapters, %u images", (unsigned)pageCount, (unsigned)chapters.size(),
           (unsigned)imgs.entries.size());

@@ -56,12 +56,15 @@ class HalFile : public Print {
       if (static_cast<int64_t>(len) > writeBudget) len = static_cast<size_t>(writeBudget);
       writeBudget -= static_cast<int64_t>(len);
     }
-    return std::fwrite(data, 1, len, fp);
+    const size_t written = std::fwrite(data, 1, len, fp);
+    writeBytes += static_cast<int64_t>(written);
+    return written;
   }
   static inline int64_t writeBudget = -1;
   static inline int64_t readCalls = 0;
   static inline int64_t readBytes = 0;
   static inline int64_t writeCalls = 0;
+  static inline int64_t writeBytes = 0;
   static inline int64_t failReadAt = -1;
   static inline int64_t failWriteAt = -1;
   size_t write(const void* data, size_t len) { return write(static_cast<const uint8_t*>(data), len); }

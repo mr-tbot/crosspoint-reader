@@ -7,7 +7,9 @@
 // (expat downstream is strict): tag whitelist with auto-close, void-element
 // self-closing, attribute quoting, named-entity -> numeric mapping, cp1252 ->
 // UTF-8 transcoding, <mbp:pagebreak> chapter splits, and recindex image
-// extraction (GIF transcoded to PNG). Unknown tags are stripped; their text is kept.
+// extraction (stored as they are). Unknown tags are stripped; their text is kept.
+// It reads the text one record at a time, so its memory does not depend on the
+// length of the book (docs/file-formats.md, "Conversion memory").
 
 #include <ConvertResult.h>
 
