@@ -40,6 +40,15 @@ TEST(ReflowableBookExtension, IncludesTextFormatsAndExcludesImageBooks) {
   }
 }
 
+TEST(AudioExtension, MatchesThePlayersFormatsInAnyCase) {
+  for (const auto path : {"/Music/a.mp3"sv, "a.WAV"sv, "a.Flac"sv, "a.m4a"sv, "a.AAC"sv, "a.ogg"sv, "a.opus"sv}) {
+    EXPECT_TRUE(FsHelpers::hasAudioExtension(path));
+  }
+  for (const auto path : {"a.epub"sv, "a.mp3.part"sv, "a.mp4"sv, "mp3"sv, "a.m4b"sv, ""sv}) {
+    EXPECT_FALSE(FsHelpers::hasAudioExtension(path));
+  }
+}
+
 TEST(ConvertibleBookExtension, MatchesMobiFamilyAndPdfOnlyWhereConversionIsBuilt) {
   for (const auto path : {"a.mobi"sv, "a.AZW"sv, "a.azw3"sv, "a.prc"sv}) {
     EXPECT_TRUE(FsHelpers::hasMobiExtension(path));

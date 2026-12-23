@@ -56,6 +56,9 @@ bool hasBmpExtension(std::string_view fileName);
 
 bool hasImageExtension(std::string_view fileName);
 
+// Audio the player opens: .mp3 .wav .flac .m4a .aac .ogg .opus (case-insensitive)
+bool hasAudioExtension(std::string_view fileName);
+
 // Check for .gif extension (case-insensitive)
 bool hasGifExtension(std::string_view fileName);
 inline bool hasGifExtension(const String& fileName) {

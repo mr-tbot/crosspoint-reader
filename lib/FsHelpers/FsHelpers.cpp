@@ -178,6 +178,13 @@ bool hasImageExtension(std::string_view fileName) {
 
 bool hasGifExtension(std::string_view fileName) { return checkFileExtension(fileName, ".gif"); }
 
+bool hasAudioExtension(std::string_view fileName) {
+  for (const auto extension : {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus"}) {
+    if (checkFileExtension(fileName, extension)) return true;
+  }
+  return false;
+}
+
 bool hasEpubExtension(std::string_view fileName) { return checkFileExtension(fileName, ".epub"); }
 
 bool hasXtcExtension(std::string_view fileName) {
