@@ -49,7 +49,9 @@ download mode until a watchdog reset (or a power cycle).
   (2-bit, ink floor 3), default 7 pt; UI faces Ubuntu Sans 7/8 pt and 6 pt for
   the small text; SD TrueType fonts from 5 to 16 pt; theme metrics and FreeInkUI
   touch sizes at 0.6, touch targets at least 28 px (the on-screen keyboard's keys
-  excepted: they shrink to fit under the text field, down to 20 px); the battery
+  excepted: they shrink to fit under the text field, down to 20 px, too short
+  for the small symbol in a digit key's corner, so it is not drawn: a long press
+  still types it, and the symbols pages have it); the battery
   icon keeps its 15x12 size so the charging bolt fits; selections are outlined or
   inverted, not filled with a gray dot pattern; home tile capped so five menu rows
   fit; full refresh every 5 pages by default.

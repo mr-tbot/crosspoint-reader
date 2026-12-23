@@ -115,7 +115,8 @@ memory type that found the 8 MB on the owner's V1.0; the flash header keeps
   SD TrueType fonts from 5 to 16 pt; 6/7/8 pt UI faces; 0.6 density; touch
   targets at least 28 px, except the on-screen keyboard's keys, which shrink to
   as little as 20 px so the keyboard fits under the text field on the 320 px
-  screen; the hardware keyboard types there anyway). Selections are outlined or
+  screen, too short for the small symbol in a digit key's corner, so it is not
+  drawn; the hardware keyboard types there anyway). Selections are outlined or
   inverted, not filled with a gray dot pattern.
 
 ## Key map
