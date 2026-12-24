@@ -39,8 +39,8 @@ TEST(HomeMenuIndex, DefaultRows) {
   EXPECT_EQ(home_menu::itemToIndex(Item::PLUGINS, Item::OPDS_BROWSER, false), 0);
 }
 
-#if FREEINK_DEVICE_MURPHY
-// The earlier Murphy firmware's list home.
+#if CROSSPOINT_OWNER_LOOK && CROSSPOINT_AUDIO_PLAYER
+// The owner's look on the Murphy M3: the earlier Murphy firmware's list home, Audio row included.
 TEST(HomeMenuIndex, MurphyRows) {
   const std::vector<Item> plain{Item::FILE_BROWSER, Item::RECENTS, Item::AUDIO, Item::FILE_TRANSFER,
                                 Item::SETTINGS_MENU};
@@ -53,5 +53,26 @@ TEST(HomeMenuIndex, MurphyRows) {
   EXPECT_EQ(home_menu::itemToIndex(Item::LIBRARY, Item::NONE, true), 1);
   EXPECT_EQ(home_menu::itemToIndex(Item::OPDS_BROWSER, Item::NONE, true), 3);
   EXPECT_EQ(home_menu::itemToIndex(Item::AUDIO, Item::PLUGINS, true), 3);
+}
+#elif CROSSPOINT_OWNER_LOOK
+// The owner's look on the T5 S3 and the T-Deck Pro: the same rows without Audio.
+TEST(HomeMenuIndex, OwnerRowsWithoutAudio) {
+  const std::vector<Item> plain{Item::FILE_BROWSER, Item::RECENTS, Item::FILE_TRANSFER, Item::SETTINGS_MENU};
+  EXPECT_EQ(rows(Item::NONE, true), plain);
+  const std::vector<Item> opds{Item::FILE_BROWSER, Item::RECENTS, Item::OPDS_BROWSER, Item::FILE_TRANSFER,
+                               Item::SETTINGS_MENU};
+  EXPECT_EQ(rows(Item::OPDS_BROWSER, true), opds);
+  const std::vector<Item> plugins{Item::FILE_BROWSER, Item::RECENTS, Item::PLUGINS, Item::FILE_TRANSFER,
+                                  Item::SETTINGS_MENU};
+  EXPECT_EQ(rows(Item::PLUGINS, true), plugins);
+  for (const Item slot : {Item::NONE, Item::OPDS_BROWSER, Item::PLUGINS}) expectRoundTrip(slot, true);
+  EXPECT_EQ(home_menu::itemToIndex(Item::LIBRARY, Item::NONE, true), 1);
+  EXPECT_EQ(home_menu::itemToIndex(Item::RECENTS, Item::PLUGINS, true), 1);
+  // OPDS without its row returns to File Transfer, which also opens it.
+  EXPECT_EQ(home_menu::itemToIndex(Item::OPDS_BROWSER, Item::NONE, true), 2);
+  EXPECT_EQ(home_menu::itemToIndex(Item::SETTINGS_MENU, Item::PLUGINS, true), 4);
+  // Audio has no row on these boards: coming back from it lands on the top row.
+  EXPECT_EQ(home_menu::itemToIndex(Item::AUDIO, Item::NONE, true), 0);
+  EXPECT_EQ(home_menu::indexToItem(4, Item::NONE, true), Item::NONE);
 }
 #endif

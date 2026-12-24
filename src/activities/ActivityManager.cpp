@@ -28,7 +28,7 @@
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
 #include "home/HomeActivity.h"
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
 #include "home/RecentBooksActivity.h"
 #endif
 #include "library/LibraryListActivity.h"
@@ -347,7 +347,7 @@ void ActivityManager::goToLibrary() {
   replaceActivity(std::move(activity));
 }
 
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
 void ActivityManager::goToRecentBooks() {
   auto activity = makeUniqueNoThrow<RecentBooksActivity>(renderer, mappedInput);
   if (!activity) {
@@ -432,7 +432,7 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::FILE_BROWSER;
     } else if (activityName == "Library") {
       initialMenuItem = HomeMenuItem::LIBRARY;
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
     } else if (activityName == "RecentBooks") {
       initialMenuItem = HomeMenuItem::RECENTS;
 #endif

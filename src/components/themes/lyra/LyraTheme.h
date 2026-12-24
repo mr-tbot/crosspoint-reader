@@ -4,19 +4,25 @@
 
 class GfxRenderer;
 
-// Murphy M3: the header top padding, keyboard keys and tab bar of its earlier firmware.
-constexpr ThemeMetrics murphyLyraMetrics(ThemeMetrics m) {
-#if FREEINK_DEVICE_MURPHY
+// The owner's look (CROSSPOINT_OWNER_LOOK): the tab bar, header top padding and keyboard
+// keys of the earlier Murphy firmware (28, 3 and 29 px on the small panels). The tab bar
+// is in units of the UI density, so the T5 S3 gets the same band in millimeters. The
+// T5 S3 keeps its header padding, which clears its bezel, and its 56 px keys, the
+// closer match to the Murphy's key in millimeters.
+constexpr ThemeMetrics ownerLyraMetrics(ThemeMetrics m) {
+#if CROSSPOINT_OWNER_LOOK
+  m.tabBarHeight = scaledTouchDim(47);
+#if CROSSPOINT_SMALL_PANEL
   m.topPadding = scaledDim(5);
   m.keyboardKeyHeight = scaledTouchDim(48);
-  m.tabBarHeight = 28;
+#endif
 #endif
   return m;
 }
 
 // Lyra theme metrics (zero runtime cost)
 namespace LyraMetrics {
-constexpr ThemeMetrics values = murphyLyraMetrics(scaledMetrics({.batteryWidth = 16,
+constexpr ThemeMetrics values = ownerLyraMetrics(scaledMetrics({.batteryWidth = 16,
                                  .batteryHeight = 12,
                                  // Shared anchor for every header band, including the cover-grid
                                  // home's status band; roomy enough that the strip clears the edge.

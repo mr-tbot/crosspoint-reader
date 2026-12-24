@@ -8,8 +8,8 @@ enum class HomeMenuItem {
   OPDS_BROWSER,
   FILE_TRANSFER,
   SETTINGS_MENU,
-#if FREEINK_DEVICE_MURPHY
-  // The Murphy list home's rows from the earlier Murphy firmware (HomeMenuIndex.h).
+#if CROSSPOINT_OWNER_LOOK
+  // The owner's list home rows, from the earlier Murphy firmware (HomeMenuIndex.h).
   RECENTS,
   AUDIO,
 #endif

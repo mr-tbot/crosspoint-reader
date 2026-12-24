@@ -30,7 +30,7 @@
 #include "util/BookProgress.h"
 
 int HomeActivity::getMenuItemCount() const {
-  return home_menu::rowCount(slotItem(), murphyRows()) + static_cast<int>(recentBooks.size());
+  return home_menu::rowCount(slotItem(), ownerRows()) + static_cast<int>(recentBooks.size());
 }
 
 void HomeActivity::loadRecentBooks(int maxBooks) {
@@ -292,9 +292,9 @@ void HomeActivity::onEnter() {
                        : slot == HomeMenuItem::OPDS_BROWSER ? CoverGridHomeUi::SlotTab::OPDS
                                                             : CoverGridHomeUi::SlotTab::NONE,
                        hasContinueReading);
-  } else if (hasContinueReading && !FREEINK_DEVICE_MURPHY &&
+  } else if (hasContinueReading && !ownerRows() &&
              (SETTINGS.uiTheme == CrossPointSettings::LYRA || SETTINGS.uiTheme == CrossPointSettings::COVER_GRID)) {
-    // The Murphy M3's tile shows title and author only, as its earlier firmware did.
+    // The owner's look: the tile shows title and author only, as the earlier Murphy firmware did.
     continueReadingProgress = loadBookProgress(recentBooks.front().path);
   }
 
@@ -380,7 +380,7 @@ void HomeActivity::loop() {
       case HomeMenuItem::SETTINGS_MENU:
         onSettingsOpen();
         break;
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
       case HomeMenuItem::RECENTS:
         onRecentsOpen();
         break;
@@ -490,7 +490,7 @@ void HomeActivity::loop() {
   const int recentCount = std::min(static_cast<int>(recentBooks.size()), coverColumnCount);
   const int coverColumnWidth = (content.width - 2 * metrics.contentSidePadding) / coverColumnCount;
   int touchedBook = -1;
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
   // As the earlier Murphy firmware: the tile takes taps across the full width, side margins included.
   const int coverLeft = coverColumnCount == 1 ? content.x : content.x + metrics.contentSidePadding;
   const int coverStep = coverColumnCount == 1 ? content.width : coverColumnWidth;
@@ -501,7 +501,7 @@ void HomeActivity::loop() {
   const auto coverTouch = mappedInput.colTouch(touchedBook, coverLeft, coverStep, recentCount, metrics.homeTopPadding,
                                                metrics.homeTopPadding + metrics.homeCoverTileHeight, coverStep);
   if (coverTouch != MappedInputManager::RowTouch::None) {
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
     // The earlier Murphy firmware's touch-down highlight: the finger's target turns gray first.
     if (coverTouch == MappedInputManager::RowTouch::Down && selectorIndex != touchedBook) {
       selectorIndex = touchedBook;
@@ -530,7 +530,7 @@ void HomeActivity::loop() {
   if (menuTouch != MappedInputManager::RowTouch::None) {
     const int touchedIndex =
         metrics.homeContinueReadingInMenu ? menuRow : menuRow + static_cast<int>(recentBooks.size());
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
     if (menuTouch == MappedInputManager::RowTouch::Down && selectorIndex != touchedIndex) {
       selectorIndex = touchedIndex;
       requestUpdate();
@@ -630,16 +630,16 @@ void HomeActivity::render(RenderLock&&) {
 
   if (slotItem() != HomeMenuItem::NONE) {
     menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
     // The earlier Murphy firmware's OPDS icon.
     menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Library);
 #else
     menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Book);
 #endif
   }
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
   // The earlier Murphy firmware's rows: Recent Books where Library is, Audio before File Transfer.
-  // The board check lets scripts/gen_i18n.py drop STR_AUDIO on other boards.
+  // The flag check lets scripts/gen_i18n.py drop these strings on other boards.
   menuItems[1] = tr(STR_MENU_RECENT_BOOKS);
   menuIcons[1] = Recent;
 #if CROSSPOINT_AUDIO_PLAYER
@@ -692,7 +692,7 @@ void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
 
 void HomeActivity::onPluginsOpen() { activityManager.goToPlugins(); }
 
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
 void HomeActivity::onRecentsOpen() { activityManager.goToRecentBooks(); }
 #endif
 
