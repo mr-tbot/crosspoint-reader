@@ -78,6 +78,9 @@ void AudioPlayerActivity::onEnter() {
     return;
   }
 
+  // Before the codec, so a failed start still shows "Track n/N" of this folder.
+  buildPlaylist();
+
   if (!codecManager().begin()) {
     LOG_ERR("AUDIO", "codec init failed");
     openFailed = true;
@@ -97,8 +100,6 @@ void AudioPlayerActivity::onEnter() {
   audio->setPinout(pins.bclk, pins.lrclk, pins.dout, pins.mclk);
   audio->setVolume(21);  // digital full scale; loudness is the codec's analog volume
   audioReady = true;
-
-  buildPlaylist();
 
   taskStop = false;
   taskDone = false;
