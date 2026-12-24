@@ -23,6 +23,25 @@ TEST(EarlierConversion, FoldersOnTheOwnersCard) {
   EXPECT_EQ(folder(SURVIVAL, true), "/.crosspoint/pdf_69d22906");
 }
 
+TEST(EarlierConversion, FolderHashKeepsItsLeadingZero) {
+  EXPECT_EQ(pathHash("/eBooks/Book 35.mobi"), 0x0d5c4ea0u);
+  EXPECT_EQ(folder("/eBooks/Book 35.mobi", false), "/.crosspoint/mobi_0d5c4ea0");
+}
+
+TEST(EarlierConversion, SyncNameIsTheFolderNotBookEpub) {
+  EXPECT_EQ(syncName("/.crosspoint/mobi_a7c66239/book.epub"), "/.crosspoint/mobi_a7c66239.epub");
+  EXPECT_EQ(syncName("/.crosspoint/pdf_69d22906/book.epub"), "/.crosspoint/pdf_69d22906.epub");
+  // Anything else keeps its own name: an ordinary book.epub, this firmware's conversions,
+  // other files or deeper folders of an earlier conversion.
+  for (const char* other : {"/eBooks/book.epub", "/.crosspoint/book.epub", "/book.epub", "",
+                            "/.crosspoint/epub_2555190220_350594_1545666560/converted.epub",
+                            "/.crosspoint/epub_3411130177/book.epub", "/.crosspoint/mobi_a7c66239/src.bin",
+                            "/.crosspoint/mobi_a7c6623/book.epub", "/.crosspoint/mobi_a7c66239/x/book.epub",
+                            "/x/.crosspoint/mobi_a7c66239/book.epub"}) {
+    EXPECT_EQ(syncName(other), "") << other;
+  }
+}
+
 TEST(EarlierConversion, PlaceFoldersOnTheOwnersCard) {
   EXPECT_EQ(pathHash("/.crosspoint/mobi_a7c66239/book.epub"), 3411130177u);
   EXPECT_EQ(pathHash("/.crosspoint/pdf_69d22906/book.epub"), 4167441115u);

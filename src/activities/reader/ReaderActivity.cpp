@@ -20,6 +20,7 @@
 #include "XtcReaderActivity.h"
 #include "activities/RenderLock.h"
 #include "sync/ReadingSessionLog.h"
+#include "sync/SyncEngine.h"
 #include "util/PluginEvents.h"
 
 #if FREEINK_DEVICE_MURPHY && CROSSPOINT_BOOK_CONVERSION
@@ -162,7 +163,7 @@ void ReaderActivity::flushReaderSession() {
   const bool subscribed = pluginevents::anySubscriber(pluginevents::Event::ReaderSession);
   const bool binaryMatch = KOREADER_STORE.getMatchMethod() == DocumentMatchMethod::BINARY;
   const std::string document = (subscribed || binaryMatch) ? KOReaderDocumentId::calculate(bookPath) : std::string();
-  readingSessionLog::append(binaryMatch ? document : KOReaderDocumentId::calculateFromFilename(bookPath), bookPath,
+  readingSessionLog::append(binaryMatch ? document : syncEngine::documentId(bookPath), bookPath,
                             getBookTitle(), readerSession.startTime(), readerSession.startFromChip(),
                             readerSession.durationSeconds(), readerSession.startProgressBp(),
                             readerSession.endProgressBp());

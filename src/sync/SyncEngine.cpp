@@ -11,8 +11,20 @@
 #include "SyncRequest.h"
 #include "clippings/ClippingSync.h"
 
+#if FREEINK_DEVICE_MURPHY && CROSSPOINT_BOOK_CONVERSION
+#include <EarlierConversion.h>
+#endif
+
 namespace {
 std::string documentIdFor(const std::string& bookPath, const DocumentMatchMethod method) {
+#if FREEINK_DEVICE_MURPHY && CROSSPOINT_BOOK_CONVERSION
+  // The books the earlier firmware converted are all named book.epub: by filename they would
+  // share one id. (By content each already has its own.)
+  if (method == DocumentMatchMethod::FILENAME) {
+    const std::string name = bookconvert::earlier::syncName(bookPath);
+    if (!name.empty()) return KOReaderDocumentId::calculateFromFilename(name);
+  }
+#endif
   return method == DocumentMatchMethod::FILENAME ? KOReaderDocumentId::calculateFromFilename(bookPath)
                                                  : KOReaderDocumentId::calculate(bookPath);
 }

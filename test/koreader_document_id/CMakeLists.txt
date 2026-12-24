@@ -9,6 +9,7 @@ target_include_directories(KOReaderDocumentIdTest PRIVATE
   ${REPO_ROOT}/test/book_conversion/stubs
   ${REPO_ROOT}/test/fs_helpers/stubs
   ${REPO_ROOT}/lib/KOReaderSync
+  ${REPO_ROOT}/lib/BookConvert
   ${REPO_ROOT}/lib/FsHelpers
   ${REPO_ROOT}/lib/Utf8
 )

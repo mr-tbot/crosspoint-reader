@@ -76,4 +76,22 @@ inline bool useEarlier(const bool tagMatched, const uint8_t* epubHead, const siz
   return tagMatched && headLen >= 4 && memcmp(epubHead, "PK\x03\x04", 4) == 0;
 }
 
+// The path an earlier conversion syncs under. Every one of them is a file named book.epub, so
+// by filename they would all share one document id on the sync server, and one book's place
+// and bookmarks would land in another. The folder, one per source, stands in for the name:
+// "/.crosspoint/mobi_a7c66239/book.epub" gives "/.crosspoint/mobi_a7c66239.epub". Empty for
+// every other path.
+inline std::string syncName(const std::string_view epubPath) {
+  constexpr std::string_view root = "/.crosspoint/";
+  constexpr std::string_view file = "/book.epub";
+  if (epubPath.size() <= root.size() + file.size() || epubPath.substr(0, root.size()) != root ||
+      epubPath.substr(epubPath.size() - file.size()) != file) {
+    return "";
+  }
+  const std::string_view dir = epubPath.substr(root.size(), epubPath.size() - root.size() - file.size());
+  const size_t prefix = dir.substr(0, 4) == "pdf_" ? 4 : dir.substr(0, 5) == "mobi_" ? 5 : 0;
+  if (prefix == 0 || dir.size() != prefix + 8 || dir.find('/') != std::string_view::npos) return "";
+  return std::string(epubPath.substr(0, epubPath.size() - file.size())) + ".epub";
+}
+
 }  // namespace bookconvert::earlier
