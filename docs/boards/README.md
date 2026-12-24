@@ -11,12 +11,12 @@ bring the board up on a bench, and what is left.
 ## FreeInk SDK revision
 
 Both boards need FreeInk SDK work that is not in Free-Ink's repository yet:
-branch `tbot/small-panel-boards`, commit `f699ca5e` (upstream main `0a463016`
-plus the Murphy M3 rework and the T-Deck Pro V1.0 support). The `freeink-sdk`
-submodule is pinned to that commit, but `.gitmodules` still names Free-Ink, so a
-fresh clone cannot fetch it from there. Once the branch is pushed to the fork,
-these two commands, run in a fresh clone of this branch, fetch the pinned commit
-from the fork without changing `.gitmodules`:
+branch `tbot/small-panel-boards` (upstream main `0a463016` plus the Murphy M3
+rework, the T-Deck Pro V1.0 support and the T5 S3 clean waveform). The
+`freeink-sdk` submodule is pinned to a commit of that branch, but `.gitmodules`
+still names Free-Ink, so a fresh clone cannot fetch it from there. The branch is
+on the fork; these two commands, run in a fresh clone of this branch, fetch the
+pinned commit from the fork without changing `.gitmodules`:
 
 ```sh
 git config submodule.freeink-sdk.url https://github.com/mr-tbot/freeink-sdk.git
