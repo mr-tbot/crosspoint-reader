@@ -25,6 +25,7 @@
 
 #if FREEINK_DEVICE_MURPHY && CROSSPOINT_BOOK_CONVERSION
 #include <BookConvert.h>
+#include <EarlierConversion.h>
 #include <Epub.h>
 #endif
 
@@ -48,7 +49,14 @@ std::unique_ptr<ReaderActivity> ReaderActivity::create(GfxRenderer& renderer, Ma
   if (FsHelpers::hasConvertibleBookExtension(path)) {
     std::string earlier =
         bookconvert::earlierConversion(path, Epub::makeCachePath(path, "/.crosspoint", path) + "/converted.epub");
-    if (!earlier.empty()) path = std::move(earlier);
+    if (!earlier.empty()) {
+      path = std::move(earlier);
+    } else {
+      // The source is read through this firmware's own conversion: the earlier one is out of
+      // date (that firmware would have converted again too) or was never made. A Recent Books
+      // row for the earlier book.epub would be a second row for this book, opening the old copy.
+      RECENT_BOOKS.removeByPath(bookconvert::earlier::folder(path, FsHelpers::hasPdfExtension(path)) + "/book.epub");
+    }
   }
 #endif
   if (FsHelpers::hasXtcExtension(path)) {
