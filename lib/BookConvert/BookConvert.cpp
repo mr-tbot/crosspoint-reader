@@ -242,6 +242,9 @@ ConvertResult ensure(const std::string& sourcePath, const std::string& cacheDir,
   return ConvertResult::Ok;
 }
 
+#if FREEINK_DEVICE_MURPHY
+// Murphy only: a second caller of sourceFingerprint() changes how ensure() compiles, and with
+// it the images of the other boards.
 std::string earlierConversion(const std::string& sourcePath, const std::string& ownEpubPath) {
   const bool pdf = FsHelpers::hasPdfExtension(sourcePath);
   const std::string dir = earlier::folder(sourcePath, pdf);
@@ -279,5 +282,6 @@ std::string earlierConversion(const std::string& sourcePath, const std::string& 
   LOG_INF("CONV", "Opening the earlier conversion %s for %s", epubPath.c_str(), sourcePath.c_str());
   return epubPath;
 }
+#endif
 
 }  // namespace bookconvert
