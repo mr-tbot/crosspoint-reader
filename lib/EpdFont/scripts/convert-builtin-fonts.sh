@@ -123,7 +123,7 @@ small_ui_face ubuntu_7_regular 7 Regular
 small_ui_face ubuntu_7_bold 7 Bold
 small_ui_face ubuntu_8_bold 8 Bold
 
-# Murphy M3 UI faces, bound under UI_10 (7 pt) and UI_12 (8 pt) on that board only:
+# Murphy M3 and T-Deck Pro UI faces (the owner's look), bound under UI_10 (7 pt) and UI_12 (8 pt):
 # the classic Ubuntu Regular and Bold its earlier firmware used, with stroke edges
 # kept (--bw-threshold 2, that firmware's 1-bit cutoff).
 murphy_ui_face() {
@@ -141,6 +141,12 @@ murphy_ui_face murphy_ui_7_regular 7 Regular
 murphy_ui_face murphy_ui_7_bold 7 Bold
 murphy_ui_face murphy_ui_8_regular 8 Regular
 murphy_ui_face murphy_ui_8_bold 8 Bold
+# The same faces for the owner's look on the LilyGo T5 S3 (about 234 PPI), bound
+# under UI_10 (12 pt) and UI_12 (14 pt) there: about the Murphy's size in millimeters.
+murphy_ui_face owner_ui_12_regular 12 Regular
+murphy_ui_face owner_ui_12_bold 12 Bold
+murphy_ui_face owner_ui_14_regular 14 Regular
+murphy_ui_face owner_ui_14_bold 14 Bold
 
 echo ""
 echo "Running compression verification..."
