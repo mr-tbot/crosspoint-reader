@@ -45,6 +45,13 @@
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
+#if FREEINK_DEVICE_LILYGO
+// T5 S3: its fast update drives only the pixels that change, so each screen left its ink behind
+// on the next one. The first paint of a new screen goes out with the clean waveform instead
+// (about 1.4 s where the fast one takes 0.7 s); what happens inside a screen stays fast.
+static void cleanNextScreen(const GfxRenderer& renderer) { renderer.promoteNextRefresh(HalDisplay::HALF_REFRESH); }
+#endif
+
 ActivityManager::ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : renderer(renderer), mappedInput(mappedInput), renderingMutex(xSemaphoreCreateMutex()) {
   assert(renderingMutex != nullptr && "Failed to create rendering mutex");
@@ -203,6 +210,10 @@ void ActivityManager::loop() {
       }
 
       ++screenVisit;
+#if FREEINK_DEVICE_LILYGO
+      // Back from the control panel is the same screen again: no clean repaint for that.
+      if (currentActivity->name != "FrontlightPanel") cleanNextScreen(renderer);
+#endif
       ActivityResult pendingResult = std::move(currentActivity->result);
 
       // A missing book can pop the reader before it paints over the A4 splash.
@@ -261,6 +272,10 @@ void ActivityManager::loop() {
         LOG_DBG("ACT", "Pushed to activity stack, new size = %zu", stackActivities.size());
       }
       ++screenVisit;
+#if FREEINK_DEVICE_LILYGO
+      // The reader paints its first page clean by itself, and the control panel is an overlay.
+      if (!pendingActivity->isReaderActivity() && pendingActivity->name != "FrontlightPanel") cleanNextScreen(renderer);
+#endif
       pendingAction = PendingAction::None;
       currentActivity = std::move(pendingActivity);
 

@@ -2017,7 +2017,13 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
   auto elapsed = millis() - start_ms;
   LOG_DBG("GFX", "Time = %lu ms from clearScreen to displayBuffer", elapsed);
   refreshMode = applyPromotedRefresh(refreshMode);
+#if FREEINK_DEVICE_LILYGO
+  const auto pushStart = millis();
   display.displayBuffer(refreshMode, fadingFix);
+  LOG_DBG("GFX", "Panel update mode %d took %lu ms", static_cast<int>(refreshMode), millis() - pushStart);
+#else
+  display.displayBuffer(refreshMode, fadingFix);
+#endif
 }
 
 void GfxRenderer::displayWindow(int x, int y, int width, int height) const {
