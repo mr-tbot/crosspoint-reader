@@ -94,7 +94,7 @@ class ActivityManager {
   void goToSettings(SettingsSection openSection = SettingsSection::End);
   void goToFileBrowser(std::string path = {});
   void goToLibrary();
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
   void goToRecentBooks();
 #endif
 #if CROSSPOINT_AUDIO_PLAYER

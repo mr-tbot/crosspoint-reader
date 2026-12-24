@@ -9,6 +9,12 @@
 #define CROSSPOINT_SMALL_PANEL 0
 #endif
 
+// The owner's look (platformio.ini [owner_look]): set on the Murphy M3, LilyGo T5 S3
+// and T-Deck Pro builds only.
+#ifndef CROSSPOINT_OWNER_LOOK
+#define CROSSPOINT_OWNER_LOOK 0
+#endif
+
 #if CROSSPOINT_SMALL_PANEL
 #define CROSSPOINT_UI_DENSITY 0.6f
 #else

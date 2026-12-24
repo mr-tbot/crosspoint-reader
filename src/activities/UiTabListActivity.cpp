@@ -11,8 +11,9 @@
 namespace fui = freeink::ui;
 
 namespace {
-#if FREEINK_DEVICE_MURPHY
-constexpr int16_t TOUCH_TAB_BAR_HEIGHT = 28;  // the earlier Murphy firmware's tab bar
+#if CROSSPOINT_OWNER_LOOK
+// The earlier Murphy firmware's tab bar: 28 px at the small panels' 0.6 density.
+constexpr int16_t TOUCH_TAB_BAR_HEIGHT = scaledTouchDim(47);
 #else
 constexpr int16_t TOUCH_TAB_BAR_HEIGHT = scaledTouchDim(50);
 #endif
@@ -133,9 +134,9 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
     tabProps.contentInset = fui::Insets{2, 0, 2, 0};
   } else {
     tabProps.text = screen.theme().smallText;
-#if CROSSPOINT_SMALL_PANEL && !FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_SMALL_PANEL && !CROSSPOINT_OWNER_LOOK
     // Four tabs share 240 px: labels take the 6 pt status face (FONT_LABEL).
-    // The Murphy M3 keeps the UI face of its earlier firmware's tabs.
+    // The owner's look keeps the UI face of the earlier Murphy firmware's tabs.
     tabProps.text.font = fui::GfxRendererTarget::FONT_LABEL;
 #endif
     tabProps.gap = static_cast<int16_t>(metrics.tabSpacing);
@@ -180,9 +181,9 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
     tabStyles.selected.foreground = fui::Paint::solid(fui::Color::White);
     tabStyles.selected.radius = screen.theme().listRowRadius;
   } else {
-#if CROSSPOINT_SMALL_PANEL && !FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_SMALL_PANEL && !CROSSPOINT_OWNER_LOOK
     // Black-and-white panels: the underline alone, no dot pattern under the label.
-    // The Murphy M3 keeps the gray box of its earlier firmware.
+    // The owner's look keeps the gray box of the earlier Murphy firmware.
     tabStyles.selected.background = fui::Paint::none();
 #else
     tabStyles.selected.background = fui::Paint::dither(fui::Color::LightGray);
@@ -206,7 +207,7 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
   // band plain in both states.
   // Not on the black-and-white small panels: the wash is a dot pattern under the
   // unselected labels there; the solid pill alone marks the focused band.
-  if (tabsFocused && !metrics.tabPillFullSlot && (!CROSSPOINT_SMALL_PANEL || FREEINK_DEVICE_MURPHY)) {
+  if (tabsFocused && !metrics.tabPillFullSlot && (!CROSSPOINT_SMALL_PANEL || CROSSPOINT_OWNER_LOOK)) {
     screen.target().fill(tabRect, fui::Paint::dither(fui::Color::LightGray));
   }
   // Leave space on both sides of the tab labels and selection highlights.

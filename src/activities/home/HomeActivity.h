@@ -46,14 +46,14 @@ class HomeActivity final : public Activity {
   const HomeMenuItem initialMenuItem;
   const bool cleanInitialRefresh;
 
-  // Menu rows after the recent books (HomeMenuIndex.h). The Murphy list home has its own rows.
-#if FREEINK_DEVICE_MURPHY
-  bool murphyRows() const { return !coverGridUi; }
+  // Menu rows after the recent books (HomeMenuIndex.h). The owner's list home has its own rows.
+#if CROSSPOINT_OWNER_LOOK
+  bool ownerRows() const { return !coverGridUi; }
 #else
-  static constexpr bool murphyRows() { return false; }
+  static constexpr bool ownerRows() { return false; }
 #endif
-  int menuItemToIndex(HomeMenuItem item) const { return home_menu::itemToIndex(item, slotItem(), murphyRows()); }
-  HomeMenuItem indexToMenuItem(int idx) const { return home_menu::indexToItem(idx, slotItem(), murphyRows()); }
+  int menuItemToIndex(HomeMenuItem item) const { return home_menu::itemToIndex(item, slotItem(), ownerRows()); }
+  HomeMenuItem indexToMenuItem(int idx) const { return home_menu::indexToItem(idx, slotItem(), ownerRows()); }
   void onRecentBookSelected(const std::string& path);
   void onFileBrowserOpen();
   void onLibraryOpen();
@@ -61,7 +61,7 @@ class HomeActivity final : public Activity {
   void onFileTransferOpen();
   void onOpdsBrowserOpen();
   void onPluginsOpen();
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
   void onRecentsOpen();
 #endif
 #if CROSSPOINT_AUDIO_PLAYER

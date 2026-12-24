@@ -118,9 +118,9 @@ READER_FONT_FAMILY(10)
 #endif  // OMIT_FONTS
 #undef READER_FONT_FAMILY
 
-#if FREEINK_DEVICE_MURPHY
-// The Murphy M3 keeps the faces of its earlier firmware: classic Ubuntu for the UI
-// and Noto Sans for small text.
+#if CROSSPOINT_OWNER_LOOK
+// The owner's look (Murphy M3, T-Deck Pro) keeps the faces of the earlier Murphy
+// firmware: classic Ubuntu for the UI and Noto Sans for small text.
 EpdFont smallFont(&notosans_6_regular);
 EpdFontFamily smallFontFamily(6, &smallFont);
 
@@ -142,7 +142,7 @@ EpdFontFamily ui10FontFamily(7, &ui10RegularFont, &ui10BoldFont);
 EpdFont ui12RegularFont(&ubuntu_8_regular);
 EpdFont ui12BoldFont(&ubuntu_8_bold);
 EpdFontFamily ui12FontFamily(8, &ui12RegularFont, &ui12BoldFont);
-#endif  // FREEINK_DEVICE_MURPHY
+#endif  // CROSSPOINT_OWNER_LOOK
 #else
 EpdFont notosans14RegularFont(&notosans_14_regular);
 EpdFont notosans14BoldFont(&notosans_14_bold);
@@ -172,6 +172,21 @@ EpdFontFamily notosans18FontFamily(18, &notosans18RegularFont, &notosans18BoldFo
 
 #endif  // OMIT_FONTS
 
+#if CROSSPOINT_OWNER_LOOK
+// The owner's look on the LilyGo T5 S3: the Murphy's faces at about the same size in
+// millimeters at 234 PPI. Classic Ubuntu 12/14 pt for the UI, and the 12 pt reader
+// cut of Noto Sans for small text, which takes no extra flash.
+EpdFont smallFont(&notosans_12_regular);
+EpdFontFamily smallFontFamily(12, &smallFont);
+
+EpdFont ui10RegularFont(&owner_ui_12_regular);
+EpdFont ui10BoldFont(&owner_ui_12_bold);
+EpdFontFamily ui10FontFamily(12, &ui10RegularFont, &ui10BoldFont);
+
+EpdFont ui12RegularFont(&owner_ui_14_regular);
+EpdFont ui12BoldFont(&owner_ui_14_bold);
+EpdFontFamily ui12FontFamily(14, &ui12RegularFont, &ui12BoldFont);
+#else
 EpdFont smallFont(&ubuntu_8_regular);
 EpdFontFamily smallFontFamily(8, &smallFont);
 
@@ -182,6 +197,7 @@ EpdFontFamily ui10FontFamily(10, &ui10RegularFont, &ui10BoldFont);
 EpdFont ui12RegularFont(&ubuntu_12_regular);
 EpdFont ui12BoldFont(&ubuntu_12_bold);
 EpdFontFamily ui12FontFamily(12, &ui12RegularFont, &ui12BoldFont);
+#endif  // CROSSPOINT_OWNER_LOOK
 #endif  // CROSSPOINT_SMALL_PANEL
 
 // Definitions for SilentRestart.h. RTC_NOINIT survives ESP.restart() but not power loss.

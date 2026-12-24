@@ -1,16 +1,16 @@
 #pragma once
 
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
 
 #include <vector>
 
 #include "RecentBooksStore.h"
 #include "activities/UiListActivity.h"
 
-// Murphy M3: the "Recent Books" home row of the earlier Murphy firmware. The
-// recently opened books, newest first; a hold on one offers to remove it from
-// the list (a touch hold: on this board a held OK key is Back or sleep). The last
-// row opens the Library, which the Murphy home has no row for.
+// The owner's look (CROSSPOINT_OWNER_LOOK): the "Recent Books" home row of the
+// earlier Murphy firmware. The recently opened books, newest first; a touch hold
+// on one offers to remove it from the list (on the Murphy M3 a held OK key is Back
+// or sleep). The last row opens the Library, which this home has no row for.
 class RecentBooksActivity final : public UiListActivity {
   std::vector<RecentBook> books;
   std::vector<freeink::ui::ListItem> rows;  // books, then Library
@@ -33,4 +33,4 @@ class RecentBooksActivity final : public UiListActivity {
   void onExit() override;
 };
 
-#endif  // FREEINK_DEVICE_MURPHY
+#endif  // CROSSPOINT_OWNER_LOOK

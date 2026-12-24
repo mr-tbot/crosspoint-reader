@@ -346,10 +346,10 @@ void BaseTheme::applyHeaderStatus(const GfxRenderer& renderer, freeink::ui::Head
     snprintf(percentText, sizeof(percentText), "%u%%", static_cast<unsigned>(percentage));
     status.battery.label = percentText;
   }
-#if FREEINK_DEVICE_MURPHY
-  // The header battery of the earlier Murphy firmware (Lyra's 16 x 12 at its 0.6 scale).
-  status.battery.glyphWidth = 10;
-  status.battery.glyphHeight = 7;
+#if CROSSPOINT_OWNER_LOOK
+  // The header battery of the earlier Murphy firmware: Lyra's 16 x 12 at the UI density (10 x 7 there).
+  status.battery.glyphWidth = scaledDim(16);
+  status.battery.glyphHeight = scaledDim(12);
 #else
   status.battery.glyphWidth = 16;
   status.battery.glyphHeight = 12;
@@ -807,7 +807,7 @@ void BaseTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
   for (int i = 0; i < buttonCount; ++i) {
     const int tileY = BaseMetrics::values.verticalSpacing + rect.y +
                       static_cast<int>(i) * (BaseMetrics::values.menuRowHeight + BaseMetrics::values.menuSpacing);
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
     // As the earlier Murphy firmware: no row cut off at the panel's bottom edge.
     if (tileY + BaseMetrics::values.menuRowHeight > renderer.getScreenHeight()) break;
 #endif

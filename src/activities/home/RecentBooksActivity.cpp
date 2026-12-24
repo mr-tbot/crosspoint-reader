@@ -1,4 +1,4 @@
-#if FREEINK_DEVICE_MURPHY
+#if CROSSPOINT_OWNER_LOOK
 
 #include "RecentBooksActivity.h"
 
@@ -92,4 +92,4 @@ void RecentBooksActivity::drawFooter() {
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
-#endif  // FREEINK_DEVICE_MURPHY
+#endif  // CROSSPOINT_OWNER_LOOK

@@ -4,41 +4,42 @@
 
 // Home menu rows below the recent books, as indexes. Pure, so host tests run it.
 // Default: Browse Files, Library, the slot (Plugins or OPDS, when shown), File Transfer, Settings.
-// Murphy M3 list home, as the earlier Murphy firmware had it: Browse Files, Recent Books, the slot,
-// Audio (CROSSPOINT_AUDIO_PLAYER builds), File Transfer, Settings. Library opens from Recent Books.
-// murphyRows is false for the cover grid home, whose tabs keep the default order.
+// The owner's look (CROSSPOINT_OWNER_LOOK: Murphy M3, LilyGo T5 S3, T-Deck Pro), the list home of the
+// earlier Murphy firmware: Browse Files, Recent Books, the slot, Audio (CROSSPOINT_AUDIO_PLAYER builds),
+// File Transfer, Settings. Library opens from Recent Books.
+// ownerRows is false for the cover grid home, whose tabs keep the default order.
 namespace home_menu {
 
-#if FREEINK_DEVICE_MURPHY && CROSSPOINT_AUDIO_PLAYER
-constexpr int MURPHY_AUDIO_ROWS = 1;
+#if CROSSPOINT_OWNER_LOOK && CROSSPOINT_AUDIO_PLAYER
+constexpr int OWNER_AUDIO_ROWS = 1;
 #else
-constexpr int MURPHY_AUDIO_ROWS = 0;
+constexpr int OWNER_AUDIO_ROWS = 0;
 #endif
 
-constexpr int rowCount(const HomeMenuItem slot, const bool murphyRows) {
-  (void)murphyRows;
+constexpr int rowCount(const HomeMenuItem slot, const bool ownerRows) {
+  (void)ownerRows;
   int count = 4;  // Browse Files, Library (or Recent Books), File Transfer, Settings
-#if FREEINK_DEVICE_MURPHY
-  if (murphyRows) count += MURPHY_AUDIO_ROWS;
+#if CROSSPOINT_OWNER_LOOK
+  if (ownerRows) count += OWNER_AUDIO_ROWS;
 #endif
   return slot != HomeMenuItem::NONE ? count + 1 : count;
 }
 
-constexpr int itemToIndex(const HomeMenuItem item, const HomeMenuItem slot, const bool murphyRows) {
-  (void)murphyRows;
+constexpr int itemToIndex(const HomeMenuItem item, const HomeMenuItem slot, const bool ownerRows) {
+  (void)ownerRows;
   int i = 0;
   if (item == HomeMenuItem::FILE_BROWSER) return i;
   ++i;
-#if FREEINK_DEVICE_MURPHY
-  if (murphyRows && (item == HomeMenuItem::RECENTS || item == HomeMenuItem::LIBRARY)) return i;
+#if CROSSPOINT_OWNER_LOOK
+  if (ownerRows && (item == HomeMenuItem::RECENTS || item == HomeMenuItem::LIBRARY)) return i;
 #endif
   if (item == HomeMenuItem::LIBRARY) return i;
   ++i;
   if (slot != HomeMenuItem::NONE && item == slot) return i;
   if (item == HomeMenuItem::PLUGINS) return 0;
   if (slot != HomeMenuItem::NONE) ++i;
-#if FREEINK_DEVICE_MURPHY
-  if (murphyRows && MURPHY_AUDIO_ROWS) {
+#if CROSSPOINT_OWNER_LOOK
+  if (ownerRows && OWNER_AUDIO_ROWS) {
     if (item == HomeMenuItem::AUDIO) return i;
     ++i;
   }
@@ -50,15 +51,15 @@ constexpr int itemToIndex(const HomeMenuItem item, const HomeMenuItem slot, cons
   return 0;
 }
 
-constexpr HomeMenuItem indexToItem(const int idx, const HomeMenuItem slot, const bool murphyRows) {
-  (void)murphyRows;
+constexpr HomeMenuItem indexToItem(const int idx, const HomeMenuItem slot, const bool ownerRows) {
+  (void)ownerRows;
   int i = 0;
   if (idx == i++) return HomeMenuItem::FILE_BROWSER;
-#if FREEINK_DEVICE_MURPHY
-  if (murphyRows) {
+#if CROSSPOINT_OWNER_LOOK
+  if (ownerRows) {
     if (idx == i++) return HomeMenuItem::RECENTS;
     if (slot != HomeMenuItem::NONE && idx == i++) return slot;
-    if (MURPHY_AUDIO_ROWS && idx == i++) return HomeMenuItem::AUDIO;
+    if (OWNER_AUDIO_ROWS && idx == i++) return HomeMenuItem::AUDIO;
     if (idx == i++) return HomeMenuItem::FILE_TRANSFER;
     if (idx == i) return HomeMenuItem::SETTINGS_MENU;
     return HomeMenuItem::NONE;

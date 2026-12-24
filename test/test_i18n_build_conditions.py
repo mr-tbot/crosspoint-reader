@@ -50,7 +50,10 @@ class ConfigMacrosTest(unittest.TestCase):
             return load_config_macros(str(header), flags)
 
     def test_defaults_follow_the_selected_device(self):
-        self.assertEqual(self.load("-DDEV_X=1"), {"DEV_X": YES, "DEV_Y": NO, "CAP_A": YES, "CAP_B": NO})
+        self.assertEqual(
+            self.load("-DDEV_X=1"),
+            {"DEV_X": YES, "DEV_Y": NO, "CAP_A": YES, "CAP_B": NO, "CROSSPOINT_OWNER_LOOK": NO},
+        )
 
     def test_build_flag_overrides_default(self):
         self.assertEqual(self.load("-DDEV_X=1 -DCAP_A=0")["CAP_A"], NO)
@@ -98,6 +101,17 @@ class FirmwareSourcesTest(unittest.TestCase):
             _, used = find_used_string_keys([str(ROOT / "src"), str(ROOT / "lib")], macros)
             self.assertEqual("STR_HOME_BUTTON_TAP" in used, expected, flags)
             self.assertIn("STR_READER_MENU", used, flags)
+
+    def test_owner_look_strings_follow_the_flag(self):
+        # CROSSPOINT_OWNER_LOOK has no header default: a build without it leaves out the Recent Books row.
+        for flags, expected in (
+            ("-DFREEINK_DEVICE_X4=1 -DFREEINK_DEVICE_X3=1", False),
+            ("-DFREEINK_DEVICE_LILYGO=1", False),
+            ("-DFREEINK_DEVICE_LILYGO=1 -DCROSSPOINT_OWNER_LOOK=1", True),
+        ):
+            macros = load_config_macros(str(ROOT / BOARD_CONFIG_HEADER), flags)
+            _, used = find_used_string_keys([str(ROOT / "src"), str(ROOT / "lib")], macros)
+            self.assertEqual("STR_MENU_RECENT_BOOKS" in used, expected, flags)
 
 
 if __name__ == "__main__":

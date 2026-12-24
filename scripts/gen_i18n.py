@@ -274,6 +274,7 @@ def load_translations(
 # ---------------------------------------------------------------------------
 
 BOARD_CONFIG_HEADER = "freeink-sdk/libs/hardware/BoardConfig/include/BoardConfig.h"
+OPT_IN_BUILD_FLAGS = ("CROSSPOINT_OWNER_LOOK",)
 
 # Ordered, so that min() is "and", max() is "or" and 1 - x is "not".
 NO, MAYBE, YES = 0, 0.5, 1
@@ -360,6 +361,9 @@ def load_config_macros(header: str, build_flags: str) -> Dict[str, float]:
             macros[m.group(1)] = eval_condition(m.group(2) or "", macros, MAYBE) if active == YES else MAYBE
         elif directive == "undef":
             macros.pop(m.group(1), None)
+    # Opt-in app flags that no header gives a default: off unless the build sets them.
+    for name in OPT_IN_BUILD_FLAGS:
+        macros.setdefault(name, NO)
     return macros
 
 

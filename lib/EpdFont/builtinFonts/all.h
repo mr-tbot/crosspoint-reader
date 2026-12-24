@@ -32,8 +32,8 @@
 #include <builtinFonts/ubuntu_7_regular.h>
 #include <builtinFonts/ubuntu_8_bold.h>
 #include <builtinFonts/ubuntu_8_regular.h>
-#if FREEINK_DEVICE_MURPHY
-// The Murphy M3's UI faces (classic Ubuntu, as its earlier firmware had them).
+#if CROSSPOINT_OWNER_LOOK
+// The owner's look: classic Ubuntu UI faces, as the earlier Murphy firmware had them.
 #include <builtinFonts/murphy_ui_7_bold.h>
 #include <builtinFonts/murphy_ui_7_regular.h>
 #include <builtinFonts/murphy_ui_8_bold.h>
@@ -61,4 +61,12 @@
 #include <builtinFonts/ubuntu_12_bold.h>
 #include <builtinFonts/ubuntu_12_regular.h>
 #include <builtinFonts/ubuntu_8_regular.h>
+#if CROSSPOINT_OWNER_LOOK
+// The owner's look on the LilyGo T5 S3 (about 234 PPI): the Murphy's classic Ubuntu
+// UI faces at the sizes that read about as large there.
+#include <builtinFonts/owner_ui_12_bold.h>
+#include <builtinFonts/owner_ui_12_regular.h>
+#include <builtinFonts/owner_ui_14_bold.h>
+#include <builtinFonts/owner_ui_14_regular.h>
+#endif
 #endif

@@ -1029,8 +1029,9 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 
   const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
   const int underlineBottom = inputStartY + inputHeight + lineHeight + metrics.verticalSpacing + 4;
-#if CROSSPOINT_SMALL_PANEL
-  // Narrow panels cannot fit every tip on one line; cut it rather than clip it.
+#if CROSSPOINT_SMALL_PANEL || CROSSPOINT_OWNER_LOOK
+  // Narrow panels, and the owner's larger small face on the T5 S3, cannot fit every
+  // tip on one line; cut it rather than clip it.
   auto drawTip = [&](const char* tip, int y) {
     renderer.drawCenteredText(SMALL_FONT_ID, y, renderer.truncatedText(SMALL_FONT_ID, tip, content.width).c_str(),
                               true);
@@ -1143,6 +1144,10 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.labelText.font = fui::GfxRendererTarget::FONT_SMALL;
   props.controlText = props.labelText;
   // 20 px keys have no room for a corner hint above the label ('@' sat on '2').
+  props.altHintsOnlyWhereTheyFit = true;
+#elif CROSSPOINT_OWNER_LOOK
+  // The owner's look on the T5 S3: its 12 pt faces leave no room for a corner hint
+  // above the label on most keys; the Murphy shows none either.
   props.altHintsOnlyWhereTheyFit = true;
 #endif
   props.gap = props.rowGap = static_cast<int16_t>(keyboardGap(metrics));

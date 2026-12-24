@@ -151,6 +151,13 @@ constexpr UiFontSize kUiFontSizes[] = {
     {UI_10_FONT_ID, 7},
     {UI_12_FONT_ID, 8},
 };
+#elif CROSSPOINT_OWNER_LOOK
+// The owner's look on the LilyGo T5 S3.
+constexpr UiFontSize kUiFontSizes[] = {
+    {SMALL_FONT_ID, 12},
+    {UI_10_FONT_ID, 12},
+    {UI_12_FONT_ID, 14},
+};
 #else
 constexpr UiFontSize kUiFontSizes[] = {
     {SMALL_FONT_ID, 8},
