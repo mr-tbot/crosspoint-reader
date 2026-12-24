@@ -653,6 +653,12 @@ static bool holdSleepWhileUsbPowered() {
 void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
+#if CROSSPOINT_AUDIO_PLAYER
+  // The audio player stops and powers its codec down here, before the light, Bluetooth and
+  // plugin steps below, not when goToSleep() replaces it. The hook runs again in
+  // deliverSleepPluginEvents(); every prepareForSleep() is idempotent.
+  activityManager.prepareForSleep();
+#endif
 
   // Light off first: plugin delivery and Sync On Sleep below can hold the device
   // awake for a long time. SETTINGS.frontlightOn keeps the preference for wake.

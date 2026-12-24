@@ -115,17 +115,25 @@ void AudioPlayerActivity::onEnter() {
   requestUpdate(true);
 }
 
-void AudioPlayerActivity::onExit() {
+// Runs with the render lock held (onExit, ActivityManager::prepareForSleep), so render never
+// sees the Audio object go. A second call does nothing.
+void AudioPlayerActivity::stopPlayback() {
   if (audioTask) {
     taskStop = true;
     while (!taskDone) vTaskDelay(1);
     audioTask = nullptr;
   }
   if (audio) {
+    audioReady = false;
+    playing = false;
     audio->stopSong();
     audio.reset();
     codecManager().powerDown();  // the codec only: its supply pin also feeds the touch controller
   }
+}
+
+void AudioPlayerActivity::onExit() {
+  stopPlayback();
   if (audioMutex) {
     vSemaphoreDelete(audioMutex);
     audioMutex = nullptr;

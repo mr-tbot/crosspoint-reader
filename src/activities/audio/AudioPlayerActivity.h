@@ -36,11 +36,14 @@ class AudioPlayerActivity : public Activity {
   void render(RenderLock&&) override;
   // Deep sleep kills I2S mid-song; only allow auto-sleep when paused/stopped.
   bool preventAutoSleep() override { return playing && !paused; }
+  // Silences the player and powers the codec down before the steps of going to sleep.
+  void prepareForSleep() override { stopPlayback(); }
 
  private:
   static void audioTaskTrampoline(void* arg);
   void audioTaskLoop();
 
+  void stopPlayback();
   void buildPlaylist();
   bool openTrack(size_t index);
   void togglePause();
