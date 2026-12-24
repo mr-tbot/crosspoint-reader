@@ -501,8 +501,9 @@ void HomeActivity::loop() {
   const auto coverTouch = mappedInput.colTouch(touchedBook, coverLeft, coverStep, recentCount, metrics.homeTopPadding,
                                                metrics.homeTopPadding + metrics.homeCoverTileHeight, coverStep);
   if (coverTouch != MappedInputManager::RowTouch::None) {
-#if CROSSPOINT_OWNER_LOOK
+#if FREEINK_DEVICE_MURPHY
     // The earlier Murphy firmware's touch-down highlight: the finger's target turns gray first.
+    // Murphy only: on the T5 it cost a second panel update (about half a second) for each tap.
     if (coverTouch == MappedInputManager::RowTouch::Down && selectorIndex != touchedBook) {
       selectorIndex = touchedBook;
       requestUpdate();
@@ -530,7 +531,7 @@ void HomeActivity::loop() {
   if (menuTouch != MappedInputManager::RowTouch::None) {
     const int touchedIndex =
         metrics.homeContinueReadingInMenu ? menuRow : menuRow + static_cast<int>(recentBooks.size());
-#if CROSSPOINT_OWNER_LOOK
+#if FREEINK_DEVICE_MURPHY
     if (menuTouch == MappedInputManager::RowTouch::Down && selectorIndex != touchedIndex) {
       selectorIndex = touchedIndex;
       requestUpdate();
