@@ -15,6 +15,10 @@ constexpr ThemeMetrics ownerLyraMetrics(ThemeMetrics m) {
 #if CROSSPOINT_SMALL_PANEL
   m.topPadding = scaledDim(5);
   m.keyboardKeyHeight = scaledTouchDim(48);
+#else
+  // The T5's small face is Noto Sans 12 (line height 34, not 20): the reader's status bar
+  // needs that much more room, or its text runs off the bottom of the panel.
+  m.statusBarVerticalMargin += 14;
 #endif
 #endif
   return m;

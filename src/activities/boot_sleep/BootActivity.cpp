@@ -1,6 +1,8 @@
 #include "BootActivity.h"
 
 #include <GfxRenderer.h>
+
+#include <algorithm>
 #include <I18n.h>
 
 #include "fontIds.h"
@@ -16,6 +18,8 @@ void BootActivity::onEnter() {
   renderer.drawImage(Logo120, (pageWidth - 120) / 2, (pageHeight - 120) / 2, 120, 120);
   renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 + 70, tr(STR_CROSSPOINT), true, EpdFontFamily::BOLD);
   renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 95, tr(STR_BOOTING));
-  renderer.drawCenteredText(SMALL_FONT_ID, pageHeight - 30, CROSSPOINT_VERSION);
+  // 30 fits the usual small face (line height 20); a taller one moves up to stay on the panel.
+  renderer.drawCenteredText(SMALL_FONT_ID, pageHeight - std::max(30, renderer.getLineHeight(SMALL_FONT_ID) + 10),
+                            CROSSPOINT_VERSION);
   renderer.displayBuffer();
 }
