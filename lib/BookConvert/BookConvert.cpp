@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "EarlierConversion.h"
 #include "mobi/MobiToEpub.h"
 #include "pdf/PdfToEpub.h"
 
@@ -239,6 +240,44 @@ ConvertResult ensure(const std::string& sourcePath, const std::string& cacheDir,
   Storage.remove(keptPath.c_str());
   progress.report(100);
   return ConvertResult::Ok;
+}
+
+std::string earlierConversion(const std::string& sourcePath, const std::string& ownEpubPath) {
+  const bool pdf = FsHelpers::hasPdfExtension(sourcePath);
+  const std::string dir = earlier::folder(sourcePath, pdf);
+  const std::string epubPath = dir + "/book.epub";
+  // A conversion of this firmware's own, and the place kept in it, take precedence.
+  if (Storage.exists(ownEpubPath.c_str()) || !Storage.exists(epubPath.c_str())) return "";
+
+  uint8_t tag[17] = {};
+  int tagLen = 0;
+  {
+    HalFile f;
+    if (Storage.openFileForRead("CONV", dir + "/src.bin", f)) tagLen = f.read(tag, sizeof(tag));
+  }
+  uint32_t size = 0;
+  uint32_t fingerprint = 0;
+  {
+    HalFile source;
+    if (!Storage.openFileForRead("CONV", sourcePath, source)) return "";
+    const uint64_t size64 = source.fileSize64();
+    if (size64 == 0 || size64 > UINT32_MAX) return "";
+    size = static_cast<uint32_t>(size64);
+    if (!sourceFingerprint(source, size, fingerprint)) return "";
+  }
+  uint8_t head[4] = {};
+  int headLen = 0;
+  {
+    HalFile f;
+    if (Storage.openFileForRead("CONV", epubPath, f)) headLen = f.read(head, sizeof(head));
+  }
+  const bool tagMatched = tagLen > 0 && earlier::tagMatches(tag, static_cast<size_t>(tagLen), pdf, size, fingerprint);
+  if (!earlier::useEarlier(tagMatched, head, headLen > 0 ? static_cast<size_t>(headLen) : 0)) {
+    LOG_INF("CONV", "Earlier conversion %s does not match %s", epubPath.c_str(), sourcePath.c_str());
+    return "";
+  }
+  LOG_INF("CONV", "Opening the earlier conversion %s for %s", epubPath.c_str(), sourcePath.c_str());
+  return epubPath;
 }
 
 }  // namespace bookconvert

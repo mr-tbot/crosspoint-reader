@@ -22,6 +22,11 @@
 #include "sync/ReadingSessionLog.h"
 #include "util/PluginEvents.h"
 
+#if FREEINK_DEVICE_MURPHY && CROSSPOINT_BOOK_CONVERSION
+#include <BookConvert.h>
+#include <Epub.h>
+#endif
+
 ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                                std::string bookPath, const bool allowFastInitialRefresh)
     : Activity(name, renderer, mappedInput), bookPath(std::move(bookPath)) {
@@ -35,6 +40,16 @@ std::unique_ptr<ReaderActivity> ReaderActivity::create(GfxRenderer& renderer, Ma
                                                        std::string path, const bool allowFastInitialRefresh) {
   // ActivityManager requires heap ownership; each branch allocates exactly one screen-lifetime object.
   std::unique_ptr<ReaderActivity> activity;
+#if FREEINK_DEVICE_MURPHY && CROSSPOINT_BOOK_CONVERSION
+  // A MOBI or PDF the earlier Murphy firmware converted opens as the book.epub it made, as
+  // that firmware did: same pages, the reading place kept under book.epub's path, and the
+  // book's existing Recent Books row (also by that path) is the one that updates.
+  if (FsHelpers::hasConvertibleBookExtension(path)) {
+    std::string earlier =
+        bookconvert::earlierConversion(path, Epub::makeCachePath(path, "/.crosspoint", path) + "/converted.epub");
+    if (!earlier.empty()) path = std::move(earlier);
+  }
+#endif
   if (FsHelpers::hasXtcExtension(path)) {
     activity = makeUniqueNoThrow<XtcReaderActivity>(renderer, mappedInput, std::move(path), allowFastInitialRefresh);
   } else {

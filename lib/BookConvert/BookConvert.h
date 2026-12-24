@@ -30,4 +30,10 @@ namespace bookconvert {
 ConvertResult ensure(const std::string& sourcePath, const std::string& cacheDir, const std::string& epubPath,
                      const ConvertProgress& progress);
 
+// The book.epub the earlier Murphy M3 firmware converted sourcePath into
+// (EarlierConversion.h), when it is there, readable and made from the source now at
+// sourcePath; empty otherwise, and empty while ownEpubPath (this firmware's conversion of
+// the source) exists. Reads at most the sampled fingerprint of the source.
+std::string earlierConversion(const std::string& sourcePath, const std::string& ownEpubPath);
+
 }  // namespace bookconvert
