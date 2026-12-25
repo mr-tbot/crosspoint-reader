@@ -447,6 +447,13 @@ bool HalGPIO::verifyPowerButtonWakeup(const unsigned long minimumHoldMs) {
       BoardConfig::ACTIVE.input.power < 0) {
     return true;
   }
+  // LilyGo T5 S3 and T-Deck Pro V1.0: the only wake key is BOOT, a small key that nobody holds for a long press, and
+  // the e-paper shows nothing while the hold is judged. A click woke the chip, failed the hold and put it straight
+  // back to sleep, so the reader looked dead until RST. BOOT has an external pull-up on both boards (it is the
+  // download strap), so a click is a real press and needs no hold to prove it.
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 || BoardConfig::isLilyGoTDeckProV10()) {
+    return true;
+  }
 
   constexpr unsigned long POWER_WAKE_STABILITY_MS = 10;
   const bool heldAtFirstSample = inputMgr.isPowerButtonPhysicallyPressed();
